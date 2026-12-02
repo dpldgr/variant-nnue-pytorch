@@ -38,6 +38,12 @@ if(MINGW)
   target_link_options(dtxz-convert PRIVATE -municode)
 endif()
 
+add_executable(binz-convert EXCLUDE_FROM_ALL tools/binz_convert.cpp)
+target_link_libraries(binz-convert PRIVATE ${loader_zstd})
+if(MINGW)
+  target_link_options(binz-convert PRIVATE -municode)
+endif()
+
 install(
   TARGETS training_data_loader
   RUNTIME DESTINATION .
