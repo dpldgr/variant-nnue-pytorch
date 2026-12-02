@@ -44,6 +44,11 @@ if(MINGW)
   target_link_options(binz-convert PRIVATE -municode)
 endif()
 
+add_executable(dtx-to-bin EXCLUDE_FROM_ALL tools/dtx_to_bin.cpp)
+if(MINGW)
+  target_link_options(dtx-to-bin PRIVATE -municode)
+endif()
+
 install(
   TARGETS training_data_loader
   RUNTIME DESTINATION .

@@ -1,3 +1,5 @@
+#include "converter_output.h"
+
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
@@ -5,7 +7,6 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -15,11 +16,6 @@
 #include <string>
 #include <system_error>
 #include <vector>
-
-#ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -54,62 +50,6 @@ void put_le(std::uint8_t *destination, std::uint64_t value, unsigned bytes) {
         destination[i] = std::uint8_t(value >> (8 * i));
 }
 
-class OutputFile {
-  public:
-    explicit OutputFile(const fs::path &destination) : destination_(destination), temporary_(destination) {
-        if (fs::exists(destination_))
-            throw std::runtime_error("The output file already exists");
-        temporary_ += ".tmp";
-#ifdef _WIN32
-        file_ = _wfopen(temporary_.c_str(), L"wbx");
-#else
-        file_ = std::fopen(temporary_.c_str(), "wbx");
-#endif
-        if (!file_)
-            throw std::runtime_error("Cannot create the temporary output file");
-    }
-
-    OutputFile(const OutputFile &) = delete;
-    OutputFile &operator=(const OutputFile &) = delete;
-
-    ~OutputFile() {
-        if (file_)
-            std::fclose(file_);
-        if (!temporary_.empty()) {
-            std::error_code ignored;
-            fs::remove(temporary_, ignored);
-        }
-    }
-
-    void write(const std::uint8_t *data, std::size_t size) {
-        if (std::fwrite(data, 1, size, file_) != size)
-            throw std::runtime_error("Failed to write BINZ output");
-    }
-
-    void publish() {
-        const auto result = std::fclose(file_);
-        file_ = nullptr;
-        if (result)
-            throw std::runtime_error("Failed to close BINZ output");
-#ifdef _WIN32
-        if (!MoveFileW(temporary_.c_str(), destination_.c_str()))
-            throw std::system_error(int(GetLastError()), std::system_category(), "Cannot publish BINZ output");
-        temporary_.clear();
-#else
-        // A normal POSIX rename could overwrite an output created by another process.
-        fs::create_hard_link(temporary_, destination_);
-        std::error_code error;
-        fs::remove(temporary_, error);
-        if (!error)
-            temporary_.clear();
-#endif
-    }
-
-  private:
-    fs::path destination_, temporary_;
-    std::FILE *file_ = nullptr;
-};
-
 void convert(const fs::path &input, const fs::path &output, const Options &options) {
     std::ifstream source(input, std::ios::binary | std::ios::ate);
     if (!source)
@@ -132,7 +72,7 @@ void convert(const fs::path &input, const fs::path &output, const Options &optio
         || block_bytes > std::uint64_t(std::numeric_limits<std::streamsize>::max()))
         throw std::runtime_error("BINZ batch size is too large");
 
-    OutputFile destination(output);
+    training_tools::OutputFile destination(output);
     std::vector<std::uint8_t> raw(static_cast<std::size_t>(block_bytes));
     std::vector<std::uint8_t> frame(check_zstd(ZSTD_compressBound(raw.size())));
     std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> codec(ZSTD_createCCtx(), ZSTD_freeCCtx);

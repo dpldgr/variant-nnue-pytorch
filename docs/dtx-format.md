@@ -43,6 +43,23 @@ NNUE schema's `PIECE_COUNT` (32 for the supplied Metal Chess schema). The reader
 checks actual decoded piece counts against that model limit. Geometry and type
 count must match; the JSON's dense type semantics must match the header catalogue.
 
+## Convert DTX to legacy PackedSfen
+
+```powershell
+.\dtx-to-bin.exe .\metal-4p.dtx .\metal-4p.bin
+```
+
+The converter streams the existing positions into the headerless 72-byte
+PackedSfen format. It preserves record order, side to move, piece codes, the
+signed mate-derived score and the game result. The unused move and clock fields
+use the same placeholder values as the engine's mate-table BIN exporter. Use a
+new output filename. The 70,511,116-record Metal Chess corpus needs about 4.73 GiB
+of free space for the output.
+
+The receiving trainer must use the same board dimensions and dense piece
+ordering as the DTX catalogue. The `.bin` carries no variant configuration.
+Build the standalone tool with `cmake --build build --target dtx-to-bin`.
+
 ## Compressed training data
 
 To create `.dtxz` from a completed four-piece-capacity DTX export, run:
