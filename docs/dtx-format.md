@@ -67,6 +67,11 @@ A successful run prints `PASS: all batches match.` and reports records per secon
 when `--benchmark` is enabled. It requires no model or GPU. Source builds use
 a system static zstd library when available or fetch zstd 1.5.7 with CMake.
 
+For a longer warm-cache benchmark, replace `--benchmark` with
+`--benchmark-repeats 30`. The script checks batch parity once, then rotates
+the file order across timed rounds. It reports median throughput, the elapsed
+time range, and the median paired elapsed-time change from the original DTX.
+
 ## Uncompressed DTX layout
 
 One header, followed by exactly `record_count * record_bytes` payload bytes.

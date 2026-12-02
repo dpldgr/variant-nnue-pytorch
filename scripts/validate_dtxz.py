@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+from statistics import median
 import struct
 import sys
 from time import perf_counter
@@ -36,6 +37,37 @@ def scan(path, args, config, digest=None):
     return records, batches, perf_counter() - start
 
 
+def benchmark(paths, args, config, expected):
+    repeats = args.benchmark_repeats or 1
+    timings = [[] for _ in paths]
+    order = list(range(len(paths)))
+    for round_index in range(repeats):
+        shift = round_index % len(paths)
+        round_order = order[shift:] + order[:shift]
+        if (round_index // len(paths)) % 2:
+            round_order.reverse()
+        for index in round_order:
+            records, batches, seconds = scan(paths[index], args, config)
+            if (records, batches) != expected:
+                raise RuntimeError(f"{paths[index]}: unexpected record or batch count during timing")
+            timings[index].append(seconds)
+        completed = round_index + 1
+        if repeats > 1 and (completed % 5 == 0 or completed == repeats):
+            print(f"Timed {completed}/{repeats} rounds.", flush=True)
+
+    for path, samples in zip(paths, timings):
+        seconds = median(samples)
+        rate = expected[0] / seconds
+        if repeats == 1:
+            print(f"{path.name}: {seconds:.3f} s, {rate:,.0f} records/s", flush=True)
+        else:
+            paired_change = median(100 * (run / baseline - 1)
+                                   for run, baseline in zip(samples, timings[0]))
+            print(f"{path.name}: median {seconds:.3f} s, {rate:,.0f} records/s, "
+                  f"range {min(samples):.3f}–{max(samples):.3f} s, "
+                  f"paired elapsed-time change vs {paths[0].name} {paired_change:+.2f}%", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="original .dtx file")
@@ -48,12 +80,17 @@ def main():
     parser.add_argument("--prp-block-size", type=int, default=16384)
     parser.add_argument("--prp-buffer-blocks", type=int, default=64)
     parser.add_argument("--benchmark", action="store_true", help="time a second pass over the warm files without hashing")
+    parser.add_argument("--benchmark-repeats", type=int,
+                        help="time this many warm passes per file in rotating order")
     args = parser.parse_args()
+    if args.benchmark_repeats is not None and args.benchmark_repeats < 1:
+        parser.error("--benchmark-repeats must be positive")
     torch.set_num_threads(1)
     config = variant.load_config(args.variant_config)
     expected_count = nnue_dataset.training_data_record_count(args.reference, config=config)
     expected = None
-    for path in [args.reference, *args.datasets]:
+    paths = [args.reference, *args.datasets]
+    for path in paths:
         digest = hashlib.sha256()
         records, batches, _ = scan(path, args, config, digest)
         actual = records, batches, digest.hexdigest()
@@ -66,12 +103,11 @@ def main():
             parser.exit(1, f"{path}: batches differ from {args.reference}\n")
     print("PASS: all batches match.", flush=True)
 
-    if args.benchmark:
-        for path in [args.reference, *args.datasets]:
-            records, batches, seconds = scan(path, args, config)
-            if (records, batches) != expected[:2]:
-                parser.exit(1, f"{path}: unexpected record or batch count during timing\n")
-            print(f"{path.name}: {seconds:.3f} s, {records / seconds:,.0f} records/s", flush=True)
+    if args.benchmark or args.benchmark_repeats is not None:
+        try:
+            benchmark(paths, args, config, expected[:2])
+        except RuntimeError as error:
+            parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":
