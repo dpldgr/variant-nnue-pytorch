@@ -1,4 +1,4 @@
-"""Time full PRP training epochs on equivalent datasets with the regular NNUE model."""
+"""Time full training epochs on equivalent datasets with the regular NNUE model."""
 
 import argparse
 import csv
@@ -19,8 +19,9 @@ import variant
 
 
 class TimedEpochs(pl.Callback):
-    def __init__(self, path, device, records, writer, stream):
+    def __init__(self, path, loader, device, records, writer, stream):
         self.path = path
+        self.loader = loader
         self.device = device
         self.expected = records
         self.writer = writer
@@ -47,7 +48,7 @@ class TimedEpochs(pl.Callback):
         self.times.append(seconds)
         epoch = trainer.current_epoch + 1
         loss = trainer.callback_metrics["train_loss_epoch"].item()
-        self.writer.writerow((self.path.name, epoch, self.records, seconds, self.records / seconds, loss))
+        self.writer.writerow((self.path.name, epoch, self.records, seconds, self.records / seconds, loss, self.loader))
         self.stream.flush()
         print(f"{self.path.name} epoch {epoch}/{trainer.max_epochs}: {seconds:.3f} s, loss {loss:.8g}", flush=True)
 
@@ -63,6 +64,15 @@ def run_epochs(args, dataset, feature_set, device, epochs, timing):
     trainer.fit(net, DataLoader(dataset, batch_size=None))
 
 
+def make_dataset(args, path, loader, feature_set, device, config):
+    options = dict(num_workers=args.num_workers, device=device, config=config)
+    if loader == "sequential":
+        dataset = nnue_dataset.SparseBatchDataset(feature_set.name, str(path), args.batch_size, cyclic=False, **options)
+        return dataset, nnue_dataset.training_data_record_count(path, config=config)
+    dataset = nnue_dataset.PrpBatchDataset(feature_set.name, str(path), args.batch_size, seed=args.seed, **options)
+    return dataset, dataset.record_count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("datasets", type=Path, nargs="+", help="Equivalent files, starting with the warm-up source")
@@ -74,9 +84,14 @@ def main():
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=16384)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--loaders", nargs="+", choices=("sequential", "prp"),
+                        help="One loader per input file, in the same order (default: PRP for every input)")
     args = parser.parse_args()
     if min(args.epochs, args.threads, args.num_workers, args.batch_size) < 1:
         parser.error("Epoch, thread, worker and batch counts must be positive")
+    loaders = args.loaders or ["prp"] * len(args.datasets)
+    if len(loaders) != len(args.datasets):
+        parser.error("--loaders needs one entry per input file")
     device = torch.device(args.device)
     if device.type not in ("cpu", "cuda") or (device.type == "cuda" and not torch.cuda.is_available()):
         parser.error("Use --device cpu or select an available CUDA device")
@@ -85,25 +100,24 @@ def main():
 
     config = variant.load_config(args.variant_config) if args.variant_config else variant.default_config()
     feature_set = features.get_feature_set_from_name("HalfKAv2^", config)
-    datasets = [nnue_dataset.PrpBatchDataset(
-        feature_set.name, str(path), args.batch_size, num_workers=args.num_workers,
-        device=device, seed=args.seed, config=config,
-    ) for path in args.datasets]
-    records = datasets[0].record_count
-    if any(dataset.record_count != records for dataset in datasets):
+    datasets, counts = zip(*(make_dataset(args, path, loader, feature_set, device, config)
+                            for path, loader in zip(args.datasets, loaders)))
+    records = counts[0]
+    if any(count != records for count in counts):
         parser.error("Timing inputs must contain the same number of positions")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("source", "epoch", "records", "seconds", "positions_per_second", "loss"))
-        warmup = TimedEpochs(args.datasets[0], device, records, None, None)
-        print(f"One untimed warm-up epoch on {args.datasets[0].name}", flush=True)
+        writer.writerow(("source", "epoch", "records", "seconds", "positions_per_second", "loss", "loader"))
+        warmup = TimedEpochs(args.datasets[0], loaders[0], device, records, None, None)
+        print(f"One untimed warm-up epoch on {args.datasets[0].name} ({loaders[0]})", flush=True)
         run_epochs(args, datasets[0], feature_set, device, 1, warmup)
-        datasets[0].next_epoch = 0
-        for path, dataset in zip(args.datasets, datasets):
-            timing = TimedEpochs(path, device, records, writer, stream)
-            print(f"Timing {args.epochs} epochs on {path.name} ({records:,} positions per epoch)", flush=True)
+        if loaders[0] == "prp":
+            datasets[0].next_epoch = 0
+        for path, loader, dataset in zip(args.datasets, loaders, datasets):
+            timing = TimedEpochs(path, loader, device, records, writer, stream)
+            print(f"Timing {args.epochs} epochs on {path.name} ({loader}, {records:,} positions per epoch)", flush=True)
             run_epochs(args, dataset, feature_set, device, args.epochs, timing)
             total = sum(timing.times)
             print(f"{path.name}: {total:.3f} s total, {median(timing.times):.3f} s median epoch, "

@@ -22,6 +22,16 @@ python .\scripts\benchmark_training.py ..\chess.bin ..\chess.019.binz `
 
 The benchmark uses the regular NNUE model, sigmoid score targets and buffered PRP with a shared seed. It reads every position once per epoch and reports training time and loss. The first source supplies one untimed warm-up. Both measured runs start with fresh model and optimizer state. The benchmark skips validation and checkpoint writes.
 
+To compare the existing sequential loader on raw BIN against buffered PRP on BINZ, pass one loader per file in the same order:
+
+```powershell
+python .\scripts\benchmark_training.py ..\chess.bin ..\chess.019.binz `
+    --loaders sequential prp --epochs 20 --device cuda --threads 4 --num-workers 4 `
+    --output .\runs\chess-sequential-vs-prp\training-timing.csv
+```
+
+In sequential mode the benchmark reopens the finite source at the start of each epoch. The native reader walks records in file order, and with multiple feature workers the existing sequential loader may deliver neighboring batches in worker completion order. The CSV identifies the loader used for each run.
+
 ## BINZ version 1
 
 The file consists of batch payloads, an offset table, and a 19-byte footer. All multibyte integers are little-endian.
