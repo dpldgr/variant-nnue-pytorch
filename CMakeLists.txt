@@ -32,6 +32,12 @@ else()
 endif()
 target_link_libraries(training_data_loader Threads::Threads ${loader_zstd})
 
+add_executable(dtxz-convert EXCLUDE_FROM_ALL tools/dtxz_convert.cpp)
+target_link_libraries(dtxz-convert PRIVATE ${loader_zstd})
+if(MINGW)
+  target_link_options(dtxz-convert PRIVATE -municode)
+endif()
+
 install(
   TARGETS training_data_loader
   RUNTIME DESTINATION .

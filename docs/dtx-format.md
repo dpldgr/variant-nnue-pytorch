@@ -45,6 +45,17 @@ count must match; the JSON's dense type semantics must match the header catalogu
 
 ## Compressed training data
 
+To create `.dtxz` from a completed four-piece-capacity DTX export, run:
+
+```powershell
+.\dtxz-convert.exe .\metal-4p.dtx .\metal-4p.dtxz --level 19
+```
+
+The converter reads one block at a time, widens six-byte records to eight bytes,
+and preserves record order. The default zstd level is 3 and negative levels
+such as `--level -3` are accepted. The destination must be a new file. Build
+the standalone source tool with `cmake --build build --target dtxz-convert`.
+
 The interim `.dtxz` reader accepts `DTXZ99` version 1. Train and validation paths
 can use either extension. Pass the same variant configuration for the corpus.
 Byte 48 starts the four-byte records-per-block field. Byte 56 gives the signed
