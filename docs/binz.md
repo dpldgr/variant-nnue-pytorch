@@ -10,6 +10,18 @@ The defaults are 16,384 records per batch, 72 bytes per record, and zstd level 1
 
 Build from the source checkout with `cmake --build <build-directory> --target binz-convert` after configuring CMake.
 
+## Time standard-chess training
+
+Place the BINZ-capable loader beside `nnue_dataset.py`, and run from the trainer root with the standard-chess `variant.json`.
+
+```powershell
+python .\scripts\benchmark_training.py ..\chess.bin ..\chess.019.binz `
+    --epochs 2 --device cuda --threads 4 --num-workers 4 `
+    --output .\runs\chess-binz-timing\training-timing.csv
+```
+
+The benchmark uses the regular NNUE model, sigmoid score targets and buffered PRP with a shared seed. It reads every position once per epoch and reports training time and loss. The first source supplies one untimed warm-up. Both measured runs start with fresh model and optimizer state. The benchmark skips validation and checkpoint writes.
+
 ## BINZ version 1
 
 The file consists of batch payloads, an offset table, and a 19-byte footer. All multibyte integers are little-endian.

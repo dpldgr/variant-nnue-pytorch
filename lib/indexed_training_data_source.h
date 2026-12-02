@@ -37,34 +37,174 @@ class IndexedTrainingDataSource {
     }
     virtual ~IndexedTrainingDataSource() = default;
 };
+// Indexed lossless batches with a raw fallback. Payload offsets are relative
+// to data_start and the offset table ends at data_end.
+class ZstdIndexedBatches {
+  public:
+    using Index = IndexedTrainingDataSource::Index;
+    enum class Format { Binz, Dtxz };
+
+    ZstdIndexedBatches(std::ifstream &file, Index data_start, Index data_end, Index records,
+                       unsigned record_bytes, Index batch_records, int level, Format format)
+        : m_file(file), m_offset(data_start), m_count(records), m_block_records(batch_records),
+          m_bytes(record_bytes), m_compression_level(level), m_reconstruct_header(format == Format::Dtxz),
+          m_format(m_reconstruct_header ? "DTXZ" : "BINZ") {
+        open_block_index(data_end);
+    }
+
+    void read_records(Index start, Index count, std::uint8_t *destination) {
+        while (count) {
+            const auto block = start / m_block_records, within = start % m_block_records;
+            const auto available = block_records(block);
+            const auto take = std::min(count, available - within);
+            if (m_cached_block != block && !within && take == available) {
+                read_block(block, destination);
+            } else {
+                if (m_cached_block != block) {
+                    m_cached_records.resize(std::size_t(available) * m_bytes);
+                    read_block(block, m_cached_records.data());
+                    m_cached_block = block;
+                }
+                std::memcpy(destination, m_cached_records.data() + within * m_bytes,
+                            std::size_t(take) * m_bytes);
+            }
+            destination += std::size_t(take) * m_bytes;
+            start += take;
+            count -= take;
+        }
+    }
+
+  private:
+    Index block_records(Index block) const {
+        return std::min(m_block_records, m_count - block * m_block_records);
+    }
+
+    void open_block_index(Index data_end) {
+        if (!m_block_records || !m_count || data_end < m_offset)
+            throw std::runtime_error(std::string("Invalid ") + m_format + " batch metadata");
+        if (m_reconstruct_header && m_block_records > (128u * 1024) / m_bytes)
+            throw std::runtime_error("DTXZ block exceeds the 128 KiB zstd block limit");
+        const Index blocks = 1 + (m_count - 1) / m_block_records;
+        const Index remaining = data_end - m_offset;
+        if (blocks >= remaining / 8 || blocks >= m_offsets.max_size())
+            throw std::runtime_error(std::string("Invalid ") + m_format + " index length");
+        const Index index_size = (blocks + 1) * 8;
+        const Index payload_size = remaining - index_size;
+        m_file.seekg(std::streamoff(data_end - index_size));
+        m_offsets.resize(std::size_t(blocks + 1));
+        std::array<std::uint8_t, 8> bytes{};
+        for (auto &offset : m_offsets) {
+            if (!m_file.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
+                throw std::runtime_error(std::string("Truncated ") + m_format + " index");
+            offset = DtxTrainingRecord::get(bytes.data(), bytes.size());
+        }
+        if (m_offsets.front() != 0 || m_offsets.back() != payload_size)
+            throw std::runtime_error(std::string("Invalid ") + m_format + " index endpoints");
+        for (Index i = 0; i < blocks; ++i) {
+            const auto start = m_offsets[i], end = m_offsets[i + 1];
+            if (end <= start || end > payload_size || end - start > block_records(i) * m_bytes)
+                throw std::runtime_error(std::string("Invalid ") + m_format + " block offsets");
+            if (block_records(i) > Index(std::numeric_limits<std::streamsize>::max()) / m_bytes
+                || block_records(i) > (Index(m_frame.max_size()) - 16) / m_bytes)
+                throw std::length_error(std::string(m_format) + " batch exceeds addressable memory");
+        }
+        m_zstd.reset(ZSTD_createDCtx());
+        if (!m_zstd)
+            throw std::bad_alloc();
+    }
+
+    void read_block(Index block, std::uint8_t *destination) {
+        const auto stored = std::size_t(m_offsets[block + 1] - m_offsets[block]);
+        const auto decoded = std::size_t(block_records(block)) * m_bytes;
+        m_file.seekg(std::streamoff(m_offset + m_offsets[block]));
+        if (stored == decoded) {
+            if (!m_file.read(reinterpret_cast<char *>(destination), std::streamsize(stored)))
+                throw std::runtime_error(std::string("Truncated raw ") + m_format + " block");
+            return;
+        }
+
+        // BINZ preserves the standard block headers. DTXZ also elides its
+        // single, final compressed block header.
+        const unsigned size_bytes = decoded < 256 ? 1 : decoded < 65792 ? 2
+                                                  : decoded <= std::numeric_limits<std::uint32_t>::max() ? 4 : 8;
+        const unsigned frame_prefix = 5 + size_bytes;
+        const unsigned prefix = frame_prefix + (m_reconstruct_header ? 3 : 0);
+        m_frame.resize(prefix + stored);
+        DtxTrainingRecord::put(m_frame.data(), 0xFD2FB528, 4);
+        constexpr std::array<std::uint8_t, 9> descriptors{0, 0x20, 0x60, 0, 0xA0, 0, 0, 0, 0xE0};
+        m_frame[4] = descriptors[size_bytes];
+        DtxTrainingRecord::put(m_frame.data() + 5, decoded - (size_bytes == 2 ? 256 : 0), size_bytes);
+        if (m_reconstruct_header)
+            DtxTrainingRecord::put(m_frame.data() + frame_prefix, (stored << 3) | 5, 3);
+        if (!m_file.read(reinterpret_cast<char *>(m_frame.data() + prefix), std::streamsize(stored)))
+            throw std::runtime_error(std::string("Truncated compressed ") + m_format + " block");
+        const auto result = ZSTD_decompressDCtx(m_zstd.get(), destination, decoded, m_frame.data(), m_frame.size());
+        if (ZSTD_isError(result) || result != decoded)
+            throw std::runtime_error(std::string("Invalid ") + m_format + " block " + std::to_string(block)
+                                     + " (compression level " + std::to_string(m_compression_level) + "): "
+                                     + (ZSTD_isError(result) ? ZSTD_getErrorName(result) : "decoded size mismatch"));
+    }
+
+    std::ifstream &m_file;
+    Index m_offset, m_count, m_block_records, m_cached_block = std::numeric_limits<Index>::max();
+    unsigned m_bytes;
+    int m_compression_level;
+    bool m_reconstruct_header;
+    const char *m_format;
+    std::vector<Index> m_offsets;
+    std::vector<std::uint8_t> m_frame, m_cached_records;
+    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> m_zstd{nullptr, ZSTD_freeDCtx};
+};
 class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
   public:
     BinIndexedTrainingDataSource(const std::string &filename, unsigned bytes = 72,
-                                 VariantPtr cfg = default_variant())
+                                 VariantPtr cfg = default_variant(), bool compressed = false)
         : m_file(std::filesystem::u8path(filename), std::ios::binary | std::ios::ate),
           m_config(std::move(cfg)), m_bytes(bytes), m_single(m_config, 1) {
-        if (bytes < 7 || bytes > 144)
+        if (!m_file)
+            throw std::runtime_error("Cannot open training data: " + filename);
+        const auto size = m_file.tellg();
+        if (size < 0)
+            throw std::runtime_error("Cannot determine training data size: " + filename);
+        const auto length = static_cast<Index>(size);
+        Index batch_records = 0;
+        int level = 0;
+        constexpr unsigned footer_size = 19;
+        if (compressed) {
+            std::array<std::uint8_t, footer_size> footer;
+            if (length < footer.size())
+                throw std::runtime_error("Truncated BINZ footer");
+            m_file.seekg(std::streamoff(length - footer.size()));
+            if (!m_file.read(reinterpret_cast<char *>(footer.data()), footer.size()))
+                throw std::runtime_error("Truncated BINZ footer");
+            if (std::memcmp(footer.data(), "BINZ", 4) || footer[4] != 1)
+                throw std::runtime_error("Invalid BINZ magic or version");
+            m_count = DtxTrainingRecord::get(footer.data() + 5, 8);
+            batch_records = DtxTrainingRecord::get(footer.data() + 13, 4);
+            m_bytes = footer[17];
+            level = int(footer[18]) - (footer[18] >= 128 ? 256 : 0);
+        }
+        if (m_bytes < 7 || m_bytes > 144)
             throw std::invalid_argument("record bytes must be 7..144");
         std::string error;
-        if (bytes == 72) {
+        if (m_bytes == 72) {
             if (m_config->squares > 128 || (m_config->squares == 128 && m_config->KING_SQUARES == 1) ||
                 m_config->PIECE_TYPES - unsigned(m_config->KING_SQUARES > 1) > 16)
                 throw std::invalid_argument("72-byte PackedSfen schema exceeds coordinate/type capacity");
         } else if (m_config->KING_SQUARES == 1 ||
-                   !m_codec.reset(m_config->squares, m_config->king_type, bytes, error))
+                   !m_codec.reset(m_config->squares, m_config->king_type, m_bytes, error))
             throw std::runtime_error(error.empty() ? "Compact records require two NNUE Kings" : error);
-        if (!m_file)
-            throw std::runtime_error("Cannot open training data: " + filename);
-        auto size = m_file.tellg();
-        if (size < 0)
-            throw std::runtime_error("Cannot determine training data size: " + filename);
-        auto length = static_cast<Index>(size);
-        if (!length)
+        if (!compressed) {
+            if (length % m_bytes)
+                throw std::runtime_error(
+                    "Incomplete .bin record (check --record-bytes and variant configuration): " + filename);
+            m_count = length / m_bytes;
+        }
+        if (!m_count)
             throw std::runtime_error("Training dataset is empty: " + filename);
-        if (length % bytes)
-            throw std::runtime_error(
-                "Incomplete .bin record (check --record-bytes and variant configuration): " + filename);
-        m_count = length / bytes;
+        if (compressed)
+            m_batches = std::make_unique<ZstdIndexedBatches>(
+                m_file, 0, length - footer_size, m_count, m_bytes, batch_records, level, ZstdIndexedBatches::Format::Binz);
     }
     Index record_count() const override { return m_count; }
     bool legacy_packed() const override { return m_bytes == 72; }
@@ -77,11 +217,7 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     void read_into(Index index, bin::TrainingDataEntry &entry) override {
         if (index >= m_count)
             throw std::out_of_range("Record index outside training dataset");
-        if (index != m_next || index == 0)
-            m_file.seekg(static_cast<std::streamoff>(index * m_bytes));
-        if (!m_file.read(reinterpret_cast<char *>(m_buffer.data()), m_bytes))
-            throw std::runtime_error("Failed to read indexed training record");
-        m_next = index + 1;
+        read_records(index, 1, m_buffer.data());
         decode_into(m_buffer.data(), entry);
     }
     Index buffer_ranges(const std::vector<Range> &ranges) override {
@@ -99,14 +235,8 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
         for (const auto &range : ranges) {
             if (!range.count)
                 continue;
-            if (range.start != m_next || range.start == 0)
-                m_file.seekg(static_cast<std::streamoff>(range.start * m_bytes));
-            auto bytes = std::size_t(range.count) * m_bytes;
-            if (!m_file.read(reinterpret_cast<char *>(m_records.data() + offset),
-                             static_cast<std::streamsize>(bytes)))
-                throw std::runtime_error("Failed to bulk-read training records");
-            offset += bytes;
-            m_next = range.start + range.count;
+            read_records(range.start, range.count, m_records.data() + offset);
+            offset += std::size_t(range.count) * m_bytes;
         }
         m_buffered_count = count;
         return count;
@@ -118,6 +248,18 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     }
 
   private:
+    void read_records(Index start, Index count, std::uint8_t *destination) {
+        if (m_batches) {
+            m_batches->read_records(start, count, destination);
+            return;
+        }
+        if (start != m_next || !start)
+            m_file.seekg(std::streamoff(start * m_bytes));
+        if (!m_file.read(reinterpret_cast<char *>(destination), std::streamsize(count * m_bytes)))
+            throw std::runtime_error("Failed to read indexed training records");
+        m_next = start + count;
+    }
+
     void decode_into(const std::uint8_t *record, bin::TrainingDataEntry &entry) {
         if (m_bytes == 72) {
             bin::decode_packed72(record, entry);
@@ -149,6 +291,7 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     std::vector<std::uint8_t> m_records;
     CompactTrainingRecord::Codec m_codec;
     CompactTrainingRecord::Entry m_entry;
+    std::unique_ptr<ZstdIndexedBatches> m_batches;
 };
 // Both containers expose the same logical records to the permutations.
 class DtxIndexedTrainingDataSource final : public IndexedTrainingDataSource {
@@ -165,13 +308,15 @@ class DtxIndexedTrainingDataSource final : public IndexedTrainingDataSource {
         m_file.seekg(0);
         if (!m_file.read(reinterpret_cast<char *>(prefix.data()), prefix.size()))
             throw std::runtime_error("Truncated DTX header");
+        Index batch_records = 0;
+        int compression_level = 0;
         if (compressed) {
             if (std::memcmp(prefix.data(), "DTXZ99\r\n", 8))
                 throw std::runtime_error("Invalid DTXZ magic");
             std::memcpy(prefix.data(), DtxTrainingRecord::Magic, 8);
-            m_block_records = DtxTrainingRecord::get(prefix.data() + 48, 4);
-            m_compression_level = int(prefix[56]) - (prefix[56] >= 128 ? 256 : 0);
-            if (!m_block_records)
+            batch_records = DtxTrainingRecord::get(prefix.data() + 48, 4);
+            compression_level = int(prefix[56]) - (prefix[56] >= 128 ? 256 : 0);
+            if (!batch_records)
                 throw std::runtime_error("DTXZ records per block must be positive");
         }
         std::string error;
@@ -206,7 +351,9 @@ class DtxIndexedTrainingDataSource final : public IndexedTrainingDataSource {
         m_count = m_header.records;
         m_bytes = m_header.recordBytes;
         if (compressed)
-            open_block_index(Index(end));
+            m_batches = std::make_unique<ZstdIndexedBatches>(
+                m_file, m_offset, Index(end), m_count, m_bytes, batch_records, compression_level,
+                ZstdIndexedBatches::Format::Dtxz);
         else {
             Index expected;
             if (!m_header.fileSize(length, expected, error) || expected != Index(end))
@@ -257,94 +404,16 @@ class DtxIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     }
 
   private:
-    Index block_records(Index block) const {
-        return std::min(m_block_records, m_count - block * m_block_records);
-    }
-
-    void open_block_index(Index file_size) {
-        if (m_block_records > (128u * 1024) / m_bytes)
-            throw std::runtime_error("DTXZ block exceeds the 128 KiB zstd block limit");
-        const Index blocks = 1 + (m_count - 1) / m_block_records;
-        const Index remaining = file_size - m_offset;
-        if (blocks >= remaining / 8 || blocks >= m_offsets.max_size())
-            throw std::runtime_error("Invalid DTXZ index length");
-        const Index index_size = (blocks + 1) * 8;
-        const Index payload_size = remaining - index_size;
-        m_file.seekg(std::streamoff(file_size - index_size));
-        m_offsets.resize(std::size_t(blocks + 1));
-        std::array<std::uint8_t, 8> bytes{};
-        for (auto &offset : m_offsets) {
-            if (!m_file.read(reinterpret_cast<char *>(bytes.data()), bytes.size()))
-                throw std::runtime_error("Truncated DTXZ index");
-            offset = DtxTrainingRecord::get(bytes.data(), bytes.size());
-        }
-        if (m_offsets.front() != 0 || m_offsets.back() != payload_size)
-            throw std::runtime_error("Invalid DTXZ index endpoints");
-        for (Index i = 0; i < blocks; ++i) {
-            const auto start = m_offsets[i], end = m_offsets[i + 1];
-            if (end <= start || end > payload_size || end - start > block_records(i) * m_bytes)
-                throw std::runtime_error("Invalid DTXZ block offsets");
-        }
-        m_zstd.reset(ZSTD_createDCtx());
-        if (!m_zstd)
-            throw std::bad_alloc();
-    }
-
-    void read_block(Index block, std::uint8_t *destination) {
-        const auto stored = std::size_t(m_offsets[block + 1] - m_offsets[block]);
-        const auto decoded = std::size_t(block_records(block)) * m_bytes;
-        m_file.seekg(std::streamoff(m_offset + m_offsets[block]));
-        if (stored == decoded) {
-            if (!m_file.read(reinterpret_cast<char *>(destination), std::streamsize(stored)))
-                throw std::runtime_error("Truncated raw DTXZ block");
-            return;
-        }
-
-        // Reconstruct the single-segment frame and final compressed block header.
-        const unsigned size_bytes = decoded < 256 ? 1 : decoded < 65792 ? 2 : 4;
-        const unsigned prefix = 5 + size_bytes + 3;
-        m_frame.resize(prefix + stored);
-        DtxTrainingRecord::put(m_frame.data(), 0xFD2FB528, 4);
-        m_frame[4] = size_bytes == 1 ? 0x20 : size_bytes == 2 ? 0x60 : 0xA0;
-        DtxTrainingRecord::put(m_frame.data() + 5, decoded - (size_bytes == 2 ? 256 : 0), size_bytes);
-        DtxTrainingRecord::put(m_frame.data() + 5 + size_bytes, (stored << 3) | 5, 3);
-        if (!m_file.read(reinterpret_cast<char *>(m_frame.data() + prefix), std::streamsize(stored)))
-            throw std::runtime_error("Truncated compressed DTXZ block");
-        const auto result = ZSTD_decompressDCtx(m_zstd.get(), destination, decoded, m_frame.data(), m_frame.size());
-        if (ZSTD_isError(result) || result != decoded)
-            throw std::runtime_error("Invalid DTXZ block " + std::to_string(block)
-                                     + " (compression level " + std::to_string(m_compression_level) + "): "
-                                     + (ZSTD_isError(result) ? ZSTD_getErrorName(result) : "decoded size mismatch"));
-    }
-
     void read_records(Index start, Index count, std::uint8_t *destination) {
-        if (!m_block_records) {
-            if (start != m_next || !start)
-                m_file.seekg(std::streamoff(m_offset + start * m_bytes));
-            if (!m_file.read(reinterpret_cast<char *>(destination), std::streamsize(count * m_bytes)))
-                throw std::runtime_error("Failed to read indexed DTX records");
-            m_next = start + count;
+        if (m_batches) {
+            m_batches->read_records(start, count, destination);
             return;
         }
-        while (count) {
-            const auto block = start / m_block_records, within = start % m_block_records;
-            const auto available = block_records(block);
-            const auto take = std::min(count, available - within);
-            if (m_cached_block != block && !within && take == available) {
-                read_block(block, destination);
-            } else {
-                if (m_cached_block != block) {
-                    m_cached_records.resize(std::size_t(available) * m_bytes);
-                    read_block(block, m_cached_records.data());
-                    m_cached_block = block;
-                }
-                std::memcpy(destination, m_cached_records.data() + within * m_bytes,
-                            std::size_t(take) * m_bytes);
-            }
-            destination += std::size_t(take) * m_bytes;
-            start += take;
-            count -= take;
-        }
+        if (start != m_next || !start)
+            m_file.seekg(std::streamoff(m_offset + start * m_bytes));
+        if (!m_file.read(reinterpret_cast<char *>(destination), std::streamsize(count * m_bytes)))
+            throw std::runtime_error("Failed to read indexed DTX records");
+        m_next = start + count;
     }
 
     void decode_into(const std::uint8_t *bytes, bin::TrainingDataEntry &e) {
@@ -372,11 +441,7 @@ class DtxIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     Index m_offset = 0, m_count = 0, m_next = 0, m_buffered = 0;
     unsigned m_bytes = 0;
     std::vector<std::uint8_t> m_buffer, m_records;
-    Index m_block_records = 0, m_cached_block = std::numeric_limits<Index>::max();
-    int m_compression_level = 0;
-    std::vector<Index> m_offsets;
-    std::vector<std::uint8_t> m_frame, m_cached_records;
-    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> m_zstd{nullptr, ZSTD_freeDCtx};
+    std::unique_ptr<ZstdIndexedBatches> m_batches;
 };
 
 inline std::unique_ptr<IndexedTrainingDataSource>
@@ -386,8 +451,8 @@ open_indexed_training_data_source(const std::string &filename, unsigned bytes = 
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     if (ext == ".dtx" || ext == ".dtxz")
         return std::make_unique<DtxIndexedTrainingDataSource>(filename, std::move(cfg), ext == ".dtxz");
-    if (filename.size() >= 4 && filename.compare(filename.size() - 4, 4, ".bin") == 0)
-        return std::make_unique<BinIndexedTrainingDataSource>(filename, bytes, std::move(cfg));
+    if (ext == ".bin" || ext == ".binz")
+        return std::make_unique<BinIndexedTrainingDataSource>(filename, bytes, std::move(cfg), ext == ".binz");
     throw std::invalid_argument("No indexed training-data backend for: " + filename);
 }
 } // namespace training_data
