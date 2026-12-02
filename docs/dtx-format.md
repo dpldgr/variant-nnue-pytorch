@@ -43,7 +43,31 @@ NNUE schema's `PIECE_COUNT` (32 for the supplied Metal Chess schema). The reader
 checks actual decoded piece counts against that model limit. Geometry and type
 count must match; the JSON's dense type semantics must match the header catalogue.
 
-## Physical layout
+## Compressed training data
+
+The interim `.dtxz` reader accepts `DTXZ99` version 1. Train and validation paths
+can use either extension. Pass the same variant configuration for the corpus.
+Byte 48 starts the four-byte records-per-block field. Byte 56 gives the signed
+encoder level. The trailing index consists of little-endian 64-bit offsets from
+the payload start, including the final payload end offset. The reader rebuilds
+the zstd headers in memory and derives the decoded length of the short final
+block from the record count. Buffered PRP decodes aligned chunks directly into
+its shuffle buffer, and sequential access caches one decoded chunk.
+
+Run this in the trainer directory with the updated loader next to
+`nnue_dataset.py`. The check reads one seeded PRP epoch per file and compares
+every batch's tensors, including the short final batch. The optional timing
+pass uses warmed files and skips hashing.
+
+```powershell
+python scripts/validate_dtxz.py --variant-config configs/metal-chess.json --workers 4 --benchmark metal-2-3.dtx metal-2-3.dtxz metal-2-3-level19.dtxz
+```
+
+A successful run prints `PASS: all batches match.` and reports records per second
+when `--benchmark` is enabled. It requires no model or GPU. Source builds use
+a system static zstd library when available or fetch zstd 1.5.7 with CMake.
+
+## Uncompressed DTX layout
 
 One header, followed by exactly `record_count * record_bytes` payload bytes.
 There are no per-material sections, compression, continuation records, or

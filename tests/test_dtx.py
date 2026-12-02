@@ -1,5 +1,6 @@
 """DTX labels/feature parity, all reader strategies and malformed file checks."""
 import pathlib
+import struct
 import tempfile
 import unittest
 import torch
@@ -86,6 +87,43 @@ class DtxTest(unittest.TestCase):
         for word in words:
             p=self.root/'bad.dtx';p.write_bytes(head+word.to_bytes(stride,'little'))
             with self.assertRaises(RuntimeError):self.collect(p,'buffered')
+
+    def test_dtxz_ranges_and_validation(self):
+        head = bytearray(header(len(self.rows))[0])
+        head[:8] = b"DTXZ99\r\n"
+        struct.pack_into("<I", head, 16, 8)
+        head[28:30] = bytes((8, 7))
+        struct.pack_into("<I", head, 48, 23)
+        struct.pack_into("<b", head, 56, -3)
+        records = bytearray()
+        for kings, pieces, turn, distance in self.rows:
+            supports = [square | ((kind + 1) << 8) | (colour << 15)
+                        for square, kind, colour in pieces]
+            supports.extend([0] * (2 - len(supports)))
+            records.extend(struct.pack("<BBHHH", *kings, *supports, turn | ((distance & 2047) << 1)))
+        offsets = [row * 8 for row in range(0, len(self.rows), 23)] + [len(records)]
+        path = self.root / "raw.DTXZ"
+        archive = head + records + struct.pack(f"<{len(offsets)}Q", *offsets)
+        path.write_bytes(archive)
+        for mode in ("sequential", "global", "buffered"):
+            with self.subTest(mode=mode):
+                for actual, expected in zip(self.collect(path, mode), self.collect(self.path, mode)):
+                    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+        for offset, replacement in ((48, bytes(4)), (57, b"\x01"),
+                                    (-8, bytes(8)), (-16, (1 << 63).to_bytes(8, "little"))):
+            with self.subTest(offset=offset):
+                broken = bytearray(archive)
+                at = offset % len(broken)
+                broken[at:at + len(replacement)] = replacement
+                path.write_bytes(broken)
+                with self.assertRaises(RuntimeError):
+                    data.training_data_record_count(path)
+
+        struct.pack_into("<Q", head, 40, 1)
+        path.write_bytes(head + b"\x00" + struct.pack("<QQ", 0, 1))
+        with self.assertRaisesRegex(RuntimeError, "compression level -3"):
+            self.collect(path, "buffered")
 
 
 if __name__=='__main__':unittest.main()
