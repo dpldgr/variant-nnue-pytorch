@@ -74,8 +74,11 @@ all positions in the epoch, weighting partial batches by their actual size.
 The existing `train_loss` step curve is retained. Validation can be disabled
 (`--limit_val_batches 0`) without affecting checkpoint selection.
 
-Use `--save-top-k N` to change retention: `-1` keeps every epoch, and `0` keeps
-only `last.ckpt`. These settings apply to both loaders and all score targets.
+Use `--every-n-epochs N` to set the checkpoint interval (default `1`).
+For example, `--every-n-epochs 2 --save-top-k -1` keeps checkpoints from epochs
+2, 4, 6, and so on. `--save-top-k` controls how many scheduled checkpoints to
+keep. Setting either option to `0` keeps only `last.ckpt`, which is updated
+at the end of every epoch. These settings apply to both loaders and all score targets.
 
 ## Score targets
 
