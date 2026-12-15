@@ -69,7 +69,7 @@ def make_checkpoint_callback(save_top_k=10, *, every_n_epochs=1, **kwargs):
   return pl.callbacks.ModelCheckpoint(
       monitor='train_loss_epoch', mode='min', save_top_k=save_top_k,
       save_last=True, every_n_epochs=every_n_epochs, save_on_train_epoch_end=True,
-      filename='{epoch:03d}-{step}-{train_loss_epoch:.8g}', **kwargs)
+      filename='{epoch:03d}-{step}', **kwargs)
 
 def parse_args(argv=None):
   parser = argparse.ArgumentParser(description="Trains the network.")
