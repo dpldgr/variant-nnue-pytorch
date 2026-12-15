@@ -65,10 +65,10 @@ def make_data_loaders(train_filename, val_filename, feature_set, num_workers, ba
   val = DataLoader(nnue_dataset.FixedNumBatchesDataset(val_infinite, (val_size + batch_size - 1) // batch_size), batch_size=None, batch_sampler=None)
   return train, val
 
-def make_checkpoint_callback(save_top_k=10, **kwargs):
+def make_checkpoint_callback(save_top_k=10, *, every_n_epochs=1, **kwargs):
   return pl.callbacks.ModelCheckpoint(
       monitor='train_loss_epoch', mode='min', save_top_k=save_top_k,
-      save_last=True, every_n_epochs=1, save_on_train_epoch_end=True,
+      save_last=True, every_n_epochs=every_n_epochs, save_on_train_epoch_end=True,
       filename='{epoch:03d}-{step}-{train_loss_epoch:.8g}', **kwargs)
 
 def parse_args(argv=None):
@@ -103,11 +103,15 @@ def parse_args(argv=None):
   parser.add_argument("--validation-size", type=int, default=1000000, dest='validation_size', help="Number of positions per validation step.")
   parser.add_argument('--save-top-k', type=int, default=10,
                       help='Keep this many checkpoints with the lowest epoch training loss (default: 10; -1 keeps all, 0 keeps only last.ckpt).')
+  parser.add_argument('--every-n-epochs', type=int, default=1,
+                      help='Checkpoint interval in epochs (default: 1; 0 keeps only last.ckpt).')
   score_targets.add_argparse_args(parser)
   features.add_argparse_args(parser)
   args = parser.parse_args(argv)
   if args.save_top_k < -1:
     parser.error('--save-top-k must be -1 or a nonnegative integer')
+  if args.every_n_epochs < 0:
+    parser.error('--every-n-epochs must be a nonnegative integer')
   try:
     nnue_dataset.prp_settings(args.prp_mode, args.prp_block_size, args.prp_buffer_blocks)
   except ValueError as exc:
@@ -165,7 +169,7 @@ def main():
   print('Using log dir {}'.format(logdir), flush=True)
 
   tb_logger = pl_loggers.TensorBoardLogger(logdir)
-  checkpoint_callback = make_checkpoint_callback(args.save_top_k)
+  checkpoint_callback = make_checkpoint_callback(args.save_top_k, every_n_epochs=args.every_n_epochs)
   trainer = pl.Trainer.from_argparse_args(args, callbacks=[checkpoint_callback], logger=tb_logger)
 
   main_device = trainer.strategy.root_device if trainer.strategy.root_device.index is None else 'cuda:' + str(trainer.strategy.root_device.index)
