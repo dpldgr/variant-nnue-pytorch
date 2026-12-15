@@ -139,9 +139,10 @@ target, loss, checkpoint and serialization tests.
 
 ## Training record size
 
-`--record-bytes N` accepts every integer from **7 through 144**, default **72**.
-It applies to both training and validation files, with either `--data-loader`
-mode. Rebuild the existing data-loader library to enable the new sizes.
+`--record-bytes N` sets the width of headerless `.bin` records, from **7 through
+144**, with a default of **72**. It applies to both training and validation
+files, with either `--data-loader` mode. BINZ gets its width from the footer.
+Rebuild the existing data-loader library to enable the new sizes.
 
 ```bash
 python train.py metal-3p-7.bin metal-3p-7.bin --data-loader prp \
@@ -174,8 +175,10 @@ Files remain headerless. Select the actual record width explicitly, and compile
 `PIECE_COUNT`. There is no format autodetection. Do not mix widths or schemas in
 one file; changing the width requires decoding/re-encoding, not padding or
 truncating existing records. The 72-byte option always means the original
-format, not a 72-byte compact record. Legacy `largedata` PackedSfen layouts are
-not selected by `--record-bytes 136`; that value selects compact records.
+format, not a 72-byte compact record. For headerless `.bin`, `--record-bytes 136`
+selects compact records. The BINZ reader recognizes the engine's 136-byte
+`largedata` PackedSfen records for variants without NNUE kings, such as
+Borderlands.
 
 PRP checkpoints retain the width for reference. A lossless conversion preserving
 the record count and order can resume with a different `--record-bytes`; supply

@@ -127,9 +127,9 @@ inline void validate_entry(const TrainingDataEntry &e) {
     if (e.result < -1 || e.result > 1)
         throw std::runtime_error("Invalid training outcome");
 }
-inline void decode_packed72(const std::uint8_t *bytes, TrainingDataEntry &e) {
+inline void decode_packed(const std::uint8_t *bytes, unsigned position_bytes, TrainingDataEntry &e) {
     const auto &c = *e.pos.config;
-    BitReader in{bytes};
+    BitReader in{bytes, 0, 8 * position_bytes};
     e.pos.clear();
     e.pos.turn = chess::Color(in.get(1));
     for (unsigned color = 0; color < 2; ++color) {
@@ -152,20 +152,22 @@ inline void decode_packed72(const std::uint8_t *bytes, TrainingDataEntry &e) {
                 e.pos.place(chess::make_piece(type, chess::Color(color)), sq);
             }
         }
+    const unsigned hand_bits = position_bytes == 128 ? 7 : 5;
     for (unsigned color = 0; color < 2; ++color)
         for (unsigned type = 0; type < c.PIECE_TYPES; ++type)
-            e.pos.hands[chess::make_piece(type, chess::Color(color))] = std::uint16_t(in.get(5));
+            e.pos.hands[chess::make_piece(type, chess::Color(color))] = std::uint16_t(in.get(hand_bits));
     in.get(4);
     if (in.get(1))
         in.get(7); // rights and EP are not training features
     in.get(6);
     in.get(16);
     in.get(1); // clocks
-    unsigned score = unsigned(bytes[64]) | (unsigned(bytes[65]) << 8);
+    const auto *metadata = bytes + position_bytes;
+    unsigned score = unsigned(metadata[0]) | (unsigned(metadata[1]) << 8);
     e.score = std::int16_t(score < 32768 ? int(score) : int(score) - 65536);
-    e.move = std::uint16_t(unsigned(bytes[66]) | (unsigned(bytes[67]) << 8));
-    e.ply = std::uint16_t(unsigned(bytes[68]) | (unsigned(bytes[69]) << 8));
-    e.result = bytes[70] < 128 ? bytes[70] : int(bytes[70]) - 256;
+    e.move = std::uint16_t(unsigned(metadata[2]) | (unsigned(metadata[3]) << 8));
+    e.ply = std::uint16_t(unsigned(metadata[4]) | (unsigned(metadata[5]) << 8));
+    e.result = metadata[6] < 128 ? metadata[6] : int(metadata[6]) - 256;
     validate_entry(e);
 }
 } // namespace bin

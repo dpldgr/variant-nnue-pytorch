@@ -186,11 +186,15 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
         }
         if (m_bytes < 7 || m_bytes > 144)
             throw std::invalid_argument("record bytes must be 7..144");
+        // Compact records require two NNUE kings. A 136-byte BINZ for
+        // a kingless schema is the engine's largedata PackedSfen layout.
+        if (m_bytes == 72 || (compressed && m_bytes == 136 && m_config->KING_SQUARES == 1))
+            m_packed_position_bytes = m_bytes - 8;
         std::string error;
-        if (m_bytes == 72) {
+        if (legacy_packed()) {
             if (m_config->squares > 128 || (m_config->squares == 128 && m_config->KING_SQUARES == 1) ||
                 m_config->PIECE_TYPES - unsigned(m_config->KING_SQUARES > 1) > 16)
-                throw std::invalid_argument("72-byte PackedSfen schema exceeds coordinate/type capacity");
+                throw std::invalid_argument("PackedSfen schema exceeds coordinate/type capacity");
         } else if (m_config->KING_SQUARES == 1 ||
                    !m_codec.reset(m_config->squares, m_config->king_type, m_bytes, error))
             throw std::runtime_error(error.empty() ? "Compact records require two NNUE Kings" : error);
@@ -207,7 +211,7 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
                 m_file, 0, length - footer_size, m_count, m_bytes, batch_records, level, ZstdIndexedBatches::Format::Binz);
     }
     Index record_count() const override { return m_count; }
-    bool legacy_packed() const override { return m_bytes == 72; }
+    bool legacy_packed() const override { return m_packed_position_bytes != 0; }
     VariantPtr config() const override { return m_config; }
     bin::TrainingDataEntry read_record(Index i) override {
         auto entry = m_single.entry(0);
@@ -261,8 +265,8 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     }
 
     void decode_into(const std::uint8_t *record, bin::TrainingDataEntry &entry) {
-        if (m_bytes == 72) {
-            bin::decode_packed72(record, entry);
+        if (legacy_packed()) {
+            bin::decode_packed(record, m_packed_position_bytes, entry);
             return;
         }
         std::string error;
@@ -285,6 +289,7 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
     std::ifstream m_file;
     VariantPtr m_config;
     unsigned m_bytes;
+    unsigned m_packed_position_bytes = 0;
     Index m_count = 0, m_next = 0, m_buffered_count = 0;
     bin::BatchStorage m_single;
     std::array<std::uint8_t, 144> m_buffer;
