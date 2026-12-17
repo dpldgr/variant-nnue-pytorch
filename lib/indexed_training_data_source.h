@@ -184,11 +184,12 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
             m_bytes = footer[17];
             level = int(footer[18]) - (footer[18] >= 128 ? 256 : 0);
         }
+        if (compressed && m_bytes != 72 && m_bytes != 136)
+            throw std::invalid_argument("BINZ requires 72- or 136-byte PackedSfen records");
         if (m_bytes < 7 || m_bytes > 144)
             throw std::invalid_argument("record bytes must be 7..144");
-        // Compact records require two NNUE kings. A 136-byte BINZ for
-        // a kingless schema is the engine's largedata PackedSfen layout.
-        if (m_bytes == 72 || (compressed && m_bytes == 136 && m_config->KING_SQUARES == 1))
+        // BINZ stores PackedSfen. The wider layout works with either king schema.
+        if (compressed || m_bytes == 72)
             m_packed_position_bytes = m_bytes - 8;
         std::string error;
         if (legacy_packed()) {

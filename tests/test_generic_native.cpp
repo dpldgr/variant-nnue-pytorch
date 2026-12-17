@@ -18,31 +18,33 @@ struct TestFile {
     }
 };
 
-static void check_large_packed_binz() {
+static void check_packed_binz(unsigned width, bool has_kings) {
     TestFile file;
     file.path.replace_extension(".binz");
-    constexpr unsigned width = 136;
     constexpr unsigned squares = 90;
     constexpr unsigned types = 15;
-    std::array<std::uint8_t, width + 16 + 19> raw{};
+    std::vector<std::uint8_t> raw(width + 16 + 19);
     unsigned bit = 0;
     const auto put_bits = [&](unsigned value, unsigned bits) {
         for (unsigned i = 0; i < bits; ++i, ++bit)
             raw[bit / 8] |= ((value >> i) & 1) << (bit % 8);
     };
     put_bits(1, 1);
-    put_bits(squares, 7);
-    put_bits(squares, 7);
-    for (unsigned square = 0; square < squares; ++square)
+    put_bits(has_kings ? 0 : squares, 7);
+    put_bits(has_kings ? squares - 1 : squares, 7);
+    for (unsigned square = 0; square < squares; ++square) {
+        if (has_kings && (square == 0 || square == squares - 1))
+            continue;
         put_bits(square < 46 ? 1 : 0, square < 46 ? 6 : 1);
+    }
     for (unsigned pocket = 0; pocket < 2 * types; ++pocket)
-        put_bits(pocket == 2 * types - 1 ? 2 : 0, 7);
+        put_bits(pocket == 2 * types - (has_kings ? 2 : 1) ? 2 : 0, width == 136 ? 7 : 5);
     put_bits(0, 28);
-    check(bit > 512, "largedata fixture fits the small layout");
-    DtxTrainingRecord::put(raw.data() + 128, std::uint16_t(-123), 2);
-    DtxTrainingRecord::put(raw.data() + 130, 456, 2);
-    DtxTrainingRecord::put(raw.data() + 132, 789, 2);
-    raw[134] = 255;
+    check(width == 136 ? bit > 512 : bit <= 512, "unexpected PackedSfen fixture size");
+    DtxTrainingRecord::put(raw.data() + width - 8, std::uint16_t(-123), 2);
+    DtxTrainingRecord::put(raw.data() + width - 6, 456, 2);
+    DtxTrainingRecord::put(raw.data() + width - 4, 789, 2);
+    raw[width - 2] = 255;
     DtxTrainingRecord::put(raw.data() + width + 8, width, 8);
     auto *footer = raw.data() + width + 16;
     std::memcpy(footer, "BINZ", 4);
@@ -53,23 +55,27 @@ static void check_large_packed_binz() {
     footer[18] = 1;
     std::ofstream(file.path, std::ios::binary).write(reinterpret_cast<const char *>(raw.data()), raw.size());
 
-    auto cfg = std::make_shared<const VariantConfig>(9, 10, types, 48, 1, 1);
+    auto cfg = std::make_shared<const VariantConfig>(9, 10, types, 49, has_kings ? squares : 1, 1);
     auto source = open_indexed_training_data_source(file.path.u8string(), 72, cfg);
     check(source->record_count() == 1 && source->legacy_packed(), "BINZ footer did not select largedata");
     check(source->buffer_ranges({{0, 1}}) == 1, "Could not buffer largedata record");
     bin::BatchStorage storage(cfg, 1);
     auto entry = storage.entry(0);
     source->read_buffered_into(0, entry);
-    check(entry.pos.pieceCount() == 46 && entry.pos.sideToMove() == chess::Color::Black &&
-          entry.pos.getHandCount(chess::make_piece(types - 1, chess::Color::Black)) == 2,
-          "largedata position mismatch");
+    check(entry.pos.pieceCount() == 46 + unsigned(has_kings) && entry.pos.sideToMove() == chess::Color::Black &&
+          entry.pos.getHandCount(chess::make_piece(types - (has_kings ? 2 : 1), chess::Color::Black)) == 2 &&
+          entry.pos.kingSquare(chess::Color::White) == (has_kings ? 0 : squares) &&
+          entry.pos.kingSquare(chess::Color::Black) == (has_kings ? squares - 1 : squares),
+          "PackedSfen position mismatch");
     check(entry.score == -123 && entry.move == 456 && entry.ply == 789 && entry.result == -1,
           "largedata metadata mismatch");
 }
 
 int main() {
     try {
-        check_large_packed_binz();
+        check_packed_binz(72, true);
+        check_packed_binz(136, true);
+        check_packed_binz(136, false);
         TestFile file;
         CompactTrainingRecord::Codec codec;
         CompactTrainingRecord::Entry input;
