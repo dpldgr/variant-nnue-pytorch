@@ -183,12 +183,14 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
             batch_records = DtxTrainingRecord::get(footer.data() + 13, 4);
             m_bytes = footer[17];
             level = int(footer[18]) - (footer[18] >= 128 ? 256 : 0);
-        }
-        if (compressed && m_bytes != 72 && m_bytes != 136)
-            throw std::invalid_argument("BINZ requires 72- or 136-byte PackedSfen records");
-        if (m_bytes < 7 || m_bytes > 144)
+            if (!m_bytes)
+                throw std::runtime_error("Invalid BINZ footer: record width is zero");
+            if (m_bytes != 72 && m_bytes != 136)
+                throw std::invalid_argument("Trainer cannot decode " + std::to_string(m_bytes)
+                                            + "-byte BINZ records (supported PackedSfen widths: 72 and 136 bytes)");
+        } else if (m_bytes < 7 || m_bytes > 144)
             throw std::invalid_argument("record bytes must be 7..144");
-        // BINZ stores PackedSfen. The wider layout works with either king schema.
+        // Both supported BINZ layouts use PackedSfen for either king schema.
         if (compressed || m_bytes == 72)
             m_packed_position_bytes = m_bytes - 8;
         std::string error;

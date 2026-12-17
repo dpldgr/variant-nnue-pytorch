@@ -1,12 +1,14 @@
 # BINZ converter
 
-`binz-convert` compresses headerless, fixed-width PackedSfen `.bin` records without changing their bytes or order. The input size must be a multiple of the record width.
+`binz-convert` compresses headerless, fixed-width `.bin` records without changing their bytes or order. Set the input record width with `--record-bytes N`, from 1 through 255 bytes. The converter records that width in the BINZ footer. The input size must be a multiple of the record width.
 
 ```powershell
 .\binz-convert.exe .\input.bin .\output.binz
 ```
 
-The defaults are 16,384 records per batch, 72 bytes per record, and zstd level 19. Use `--record-bytes 136` for PackedSfen from a `largedata=yes` build. Either width supports king-anchored and kingless variants. Set the block size with `--block-records N` and compression with `--level N`. Negative levels are supported down to −128. The output path must be new.
+The defaults are 16,384 records per batch, 72 bytes per record, and zstd level 19. Use `--record-bytes 136` for PackedSfen from a `largedata=yes` build. Set the block size with `--block-records N` and compression with `--level N`. Negative levels are supported down to −128. The output path must be new.
+
+The trainer currently decodes the 72-byte and 136-byte PackedSfen layouts, both for king-anchored and kingless variants. Training with another record layout requires a decoder for that layout.
 
 Build from the source checkout with `cmake --build <build-directory> --target binz-convert` after configuring CMake.
 
