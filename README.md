@@ -179,9 +179,10 @@ Files remain headerless. Select the actual record width explicitly, and compile
 one file; changing the width requires decoding/re-encoding, not padding or
 truncating existing records. The 72-byte option always means the original
 format, not a 72-byte compact record. For headerless `.bin`, `--record-bytes 136`
-selects compact records. The BINZ reader recognizes the engine's 136-byte
-`largedata` PackedSfen records for variants without NNUE kings, such as
-Borderlands.
+selects compact records. The BINZ trainer reader decodes 72-byte and 136-byte
+PackedSfen records for both king-anchored and kingless variants. The
+[`binz-convert`](docs/binz.md) tool accepts record widths from 1 through 255 bytes.
+DTXZ stores compressed mate-distance records.
 
 PRP checkpoints retain the width for reference. A lossless conversion preserving
 the record count and order can resume with a different `--record-bytes`; supply

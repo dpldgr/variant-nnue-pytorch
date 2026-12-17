@@ -122,6 +122,7 @@ void convert(const fs::path &input, const fs::path &output, const Options &optio
 void usage(std::ostream &out) {
     out << "Usage: binz-convert INPUT.bin OUTPUT.binz [--level N] [--block-records N] [--record-bytes N]\n"
         << "Defaults: zstd level 19, 16384 records per batch, 72 bytes per record.\n"
+        << "Record widths from 1 through 255 bytes are accepted.\n"
         << "Negative levels are accepted. Level 0 selects zstd's default level.\n";
 }
 

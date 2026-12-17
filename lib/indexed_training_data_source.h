@@ -183,12 +183,15 @@ class BinIndexedTrainingDataSource final : public IndexedTrainingDataSource {
             batch_records = DtxTrainingRecord::get(footer.data() + 13, 4);
             m_bytes = footer[17];
             level = int(footer[18]) - (footer[18] >= 128 ? 256 : 0);
-        }
-        if (m_bytes < 7 || m_bytes > 144)
+            if (!m_bytes)
+                throw std::runtime_error("Invalid BINZ footer: record width is zero");
+            if (m_bytes != 72 && m_bytes != 136)
+                throw std::invalid_argument("Trainer cannot decode " + std::to_string(m_bytes)
+                                            + "-byte BINZ records (supported PackedSfen widths: 72 and 136 bytes)");
+        } else if (m_bytes < 7 || m_bytes > 144)
             throw std::invalid_argument("record bytes must be 7..144");
-        // Compact records require two NNUE kings. A 136-byte BINZ for
-        // a kingless schema is the engine's largedata PackedSfen layout.
-        if (m_bytes == 72 || (compressed && m_bytes == 136 && m_config->KING_SQUARES == 1))
+        // Both supported BINZ layouts use PackedSfen for either king schema.
+        if (compressed || m_bytes == 72)
             m_packed_position_bytes = m_bytes - 8;
         std::string error;
         if (legacy_packed()) {
