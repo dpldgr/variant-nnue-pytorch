@@ -5,7 +5,6 @@
 #include "piece.h"
 #include "position.h"
 #include "psqt.h"
-#include "thread.h"
 #include "uci.h"
 #include "variant.h"
 #include "../lib/binz_replay_api.h"
@@ -48,7 +47,8 @@ struct Engine {
             Position::init();
             Bitbases::init();
             Endgames::init();
-            Threads.set(1);
+            // Replay uses threadless positions. Joining a search worker during
+            // Windows DLL detach can deadlock under the loader lock.
             UCI::setoption("Use NNUE", "false");
             ready = true;
             config = path;
@@ -68,7 +68,6 @@ struct Engine {
 
     ~Engine() {
         if (ready) {
-            Threads.set(0);
             variants.clear_all();
             pieceMap.clear_all();
         }
@@ -89,7 +88,7 @@ struct Replay {
         : rules(v), files(f), ranks(r), types(t), king_squares(k) {
         StateInfo state;
         Position pos;
-        pos.set(rules, rules->startFen, false, &state, Threads.main());
+        pos.set(rules, rules->startFen, false, &state, nullptr);
         if (sizeof(Move) != sizeof(std::uint32_t) || pos.files() != files || pos.ranks() != ranks ||
             unsigned(popcount(pos.piece_types())) != types || bool(pos.nnue_king()) != (king_squares > 1))
             throw std::invalid_argument("FSF build or variant does not match the trainer configuration");
@@ -140,7 +139,7 @@ struct Replay {
         Position pos;
         std::size_t ply = 0;
         if (*checkpoint) {
-            pos.set(rules, checkpoint, false, &states[0], Threads.main());
+            pos.set(rules, checkpoint, false, &states[0], nullptr);
             if (pos.fen() != checkpoint)
                 throw std::runtime_error("FSF cannot restore the replay checkpoint");
         }
@@ -149,7 +148,7 @@ struct Replay {
         for (std::size_t i = 0; i < count; ++i) {
             if (bit(starts, i)) {
                 ply = 0;
-                pos.set(rules, rules->startFen, false, &states[0], Threads.main());
+                pos.set(rules, rules->startFen, false, &states[0], nullptr);
             }
             if (!bit(excluded, i)) {
                 if (actual == expected)
