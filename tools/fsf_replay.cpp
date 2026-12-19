@@ -61,6 +61,7 @@ struct Engine {
         if (found == variants.end() || found->second->twoBoards)
             throw std::invalid_argument("FSF replay needs a supported single-board variant");
         variant = name;
+        UCI::init_variant(found->second);
         PSQT::init(found->second);
         return found->second;
     }
@@ -157,7 +158,8 @@ struct Replay {
             }
             const auto move = Move(moves[i]);
             if (!is_ok(move) || !pos.pseudo_legal(move) || !pos.legal(move))
-                throw std::runtime_error("Invalid played move for the FSF replay position");
+                throw std::runtime_error("Invalid played move " + std::to_string(moves[i]) +
+                                         " at block move " + std::to_string(i) + ": " + pos.fen());
             pos.do_move(move, states[++ply]);
         }
         if (actual != expected)
