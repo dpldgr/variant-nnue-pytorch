@@ -25,8 +25,8 @@ except AttributeError as exc:
     raise RuntimeError('This is a variant-specific DLL; install the generic data-loader library.') from exc
 _version.restype = ctypes.c_uint
 _version.argtypes = []
-if _version() != 2:
-    raise RuntimeError('Incompatible generic data-loader ABI version; rebuild or install the ABI 2 library.')
+if _version() != 2 or not hasattr(dll, 'configure_binz'):
+    raise RuntimeError('Incompatible generic data-loader library. Rebuild it from this trainer checkout.')
 
 class SparseBatch(ctypes.Structure):
     _fields_ = [
@@ -139,6 +139,8 @@ def _bind(name, result, args):
 
 _error = _bind('get_prp_last_error', ctypes.c_char_p, [])
 _create_context = _bind('create_variant_context', ctypes.c_void_p, [ctypes.c_uint] * 6)
+_configure_binz = _bind('configure_binz', ctypes.c_bool,
+                       [ctypes.c_void_p, ctypes.c_bool, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p])
 _destroy_context = _bind('destroy_variant_context', None, [ctypes.c_void_p])
 _count = _bind('generic_record_count', ctypes.c_uint64, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint])
 _create = _bind('create_generic_batch_stream', ctypes.c_void_p,
@@ -155,11 +157,18 @@ _destroy_batch = _bind('destroy_sparse_batch', None, [SparseBatchPtr])
 
 
 class NativeVariant:
-    def __init__(self, config):
+    def __init__(self, config, binz_options=None):
         self.handle = _create_context(config.FILES, config.RANKS, config.PIECE_TYPES,
                                       config.PIECE_COUNT, config.KING_SQUARES, config.USE_POCKETS)
         if not self.handle:
             raise RuntimeError(_error().decode('utf-8', errors='replace'))
+        if binz_options:
+            verify, library, variant_name, ini = binz_options
+            if not _configure_binz(self.handle, verify, os.fsencode(library or ''),
+                                   (variant_name or '').encode('utf-8'), os.fsencode(ini or '')):
+                message = _error().decode('utf-8', errors='replace')
+                self.close()
+                raise RuntimeError(message)
 
     def close(self):
         if getattr(self, 'handle', None):
@@ -207,11 +216,11 @@ def _checked_next(provider):
 class GenericBatchProvider(TrainingDataProvider):
     def __init__(self, feature_set, filename, batch_size, cyclic, num_workers, filtered,
                  random_fen_skipping, device, record_bytes, config, seed=42, epoch=0, shuffle=False,
-                 prp_mode=None, prp_block_size=None, prp_buffer_blocks=None):
+                 prp_mode=None, prp_block_size=None, prp_buffer_blocks=None, binz_options=None):
         validate_record_bytes(record_bytes)
         settings = prp_settings(prp_mode, prp_block_size, prp_buffer_blocks) if shuffle else None
         self.config = config or variant.default_config()
-        self.native = NativeVariant(self.config)
+        self.native = NativeVariant(self.config, binz_options)
         self.device, self.error = device, _error
         self.fetch_next, self.destroy_part, self.destroy_stream = _fetch, _destroy_batch, _destroy_stream
         if shuffle and settings['prp_mode'] == 'buffered':
@@ -241,20 +250,20 @@ class GenericBatchProvider(TrainingDataProvider):
 
 class SparseBatchProvider(GenericBatchProvider):
     def __init__(self, feature_set, filename, batch_size, cyclic=True, num_workers=1,
-                 filtered=False, random_fen_skipping=0, device='cpu', record_bytes=72, config=None):
+                 filtered=False, random_fen_skipping=0, device='cpu', record_bytes=72, config=None, binz_options=None):
         super().__init__(feature_set, filename, batch_size, cyclic, num_workers, filtered,
-                         random_fen_skipping, device, record_bytes, config)
+                         random_fen_skipping, device, record_bytes, config, binz_options=binz_options)
 
 
 class SparseBatchDataset(torch.utils.data.IterableDataset):
     def __init__(self, feature_set, filename, batch_size, cyclic=True, num_workers=1,
-                 filtered=False, random_fen_skipping=0, device='cpu', record_bytes=72, config=None):
+                 filtered=False, random_fen_skipping=0, device='cpu', record_bytes=72, config=None, binz_options=None):
         super().__init__()
         self.config = config or variant.default_config()
         self.args = dict(feature_set=feature_set, filename=filename, batch_size=batch_size,
                          cyclic=cyclic, num_workers=num_workers, filtered=filtered,
                          random_fen_skipping=random_fen_skipping, device=device,
-                         record_bytes=validate_record_bytes(record_bytes), config=self.config)
+                         record_bytes=validate_record_bytes(record_bytes), config=self.config, binz_options=binz_options)
 
     def __iter__(self):
         return SparseBatchProvider(**self.args)
@@ -273,9 +282,9 @@ class FixedNumBatchesDataset(Dataset):
     return next(self.iter)
 
 
-def training_data_record_count(filename, record_bytes=72, config=None):
+def training_data_record_count(filename, record_bytes=72, config=None, binz_options=None):
     validate_record_bytes(record_bytes)
-    native = NativeVariant(config or variant.default_config())
+    native = NativeVariant(config or variant.default_config(), binz_options)
     try:
         result = _count(native.handle, os.fsencode(filename), record_bytes)
         if not result:
@@ -288,10 +297,10 @@ def training_data_record_count(filename, record_bytes=72, config=None):
 class PrpSparseBatchProvider(GenericBatchProvider):
     def __init__(self, feature_set, filename, batch_size, num_workers=1, filtered=False,
                  random_fen_skipping=0, device='cpu', seed=42, epoch=0, record_bytes=72, config=None,
-                 prp_mode=None, prp_block_size=None, prp_buffer_blocks=None):
+                 prp_mode=None, prp_block_size=None, prp_buffer_blocks=None, binz_options=None):
         super().__init__(feature_set, filename, batch_size, False, num_workers, filtered,
                          random_fen_skipping, device, record_bytes, config, seed, epoch, True,
-                         prp_mode, prp_block_size, prp_buffer_blocks)
+                         prp_mode, prp_block_size, prp_buffer_blocks, binz_options)
 
 
 class PrpBatchDataset(torch.utils.data.IterableDataset):
@@ -302,7 +311,7 @@ class PrpBatchDataset(torch.utils.data.IterableDataset):
     """
     def __init__(self, feature_set, filename, batch_size, num_workers=1,
                  filtered=False, random_fen_skipping=0, device='cpu', seed=42, record_bytes=72, config=None,
-                 prp_mode=None, prp_block_size=None, prp_buffer_blocks=None):
+                 prp_mode=None, prp_block_size=None, prp_buffer_blocks=None, binz_options=None):
         super().__init__()
         if batch_size < 1 or num_workers < 1 or random_fen_skipping < 0:
             raise ValueError('PRP requires positive batch size/workers and nonnegative skipping.')
@@ -319,7 +328,8 @@ class PrpBatchDataset(torch.utils.data.IterableDataset):
         self._prp_overrides = dict(prp_mode=prp_mode, prp_block_size=prp_block_size,
                                   prp_buffer_blocks=prp_buffer_blocks)
         self.prp_settings = prp_settings(**self._prp_overrides)
-        self.record_count = training_data_record_count(filename, record_bytes, self.config)
+        self.binz_options = binz_options
+        self.record_count = training_data_record_count(filename, record_bytes, self.config, binz_options)
         self.next_epoch = 0
         self.epoch_complete = True
 
@@ -334,7 +344,7 @@ class PrpBatchDataset(torch.utils.data.IterableDataset):
         provider = PrpSparseBatchProvider(
             self.feature_set, self.filename, self.batch_size, self.num_workers,
             self.filtered, self.random_fen_skipping, self.device, self.seed, epoch, self.record_bytes,
-            self.config, **self.prp_settings)
+            self.config, binz_options=self.binz_options, **self.prp_settings)
         try:
             yield from provider
             self.epoch_complete = True

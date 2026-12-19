@@ -22,10 +22,10 @@
 
 #if defined(_WIN32)
 #define EXPORT __declspec(dllexport)
-#define CDECL __cdecl
+#define LOADER_CDECL __cdecl
 #else
 #define EXPORT
-#define CDECL
+#define LOADER_CDECL
 #endif
 
 using namespace bin;
@@ -530,22 +530,29 @@ make_prp_skip_predicate(bool filtered, int random_fen_skipping, std::uint64_t se
 
 static thread_local std::string prp_last_error;
 
-using ConfigHandle = training_data::VariantPtr;
+struct ConfigHandle {
+    training_data::VariantPtr variant;
+    training_data::BinzOptions binz;
+};
 using namespace training_data;
 template <Family F>
-Stream<SparseBatch> *make_stream(VariantPtr cfg, int concurrency, const char *filename, int batch_size,
+Stream<SparseBatch> *make_stream(const ConfigHandle &context, int concurrency, const char *filename, int batch_size,
                                  bool cyclic, bool filtered, int skipping, std::uint64_t seed,
                                  std::uint64_t epoch, unsigned bytes, bool shuffle,
                                  std::uint64_t block_size = 0, unsigned buffer_blocks = 0) {
+    const auto &cfg = context.variant;
     RuntimeFeatures<F> features(cfg);
     if (std::uint64_t(batch_size) * features.MAX_ACTIVE_FEATURES > INT_MAX)
         throw std::invalid_argument("Batch feature offsets exceed int32 capacity");
-    auto source = open_indexed_training_data_source(filename, bytes, cfg);
+    auto source = open_indexed_training_data_source(filename, bytes, cfg, context.binz);
     bool legacy = source->legacy_packed();
     auto skip = (shuffle || !legacy) ? make_prp_skip_predicate(filtered, skipping, seed, epoch)
                                          : make_skip_predicate(filtered, skipping);
     std::unique_ptr<BasicSfenInputStream> input;
-    if (shuffle && block_size)
+    if (shuffle && block_size && source->physical_block_count())
+        input = std::make_unique<IndexedBlockPrpStream>(std::move(source), seed, epoch, block_size,
+                                                       buffer_blocks, skip);
+    else if (shuffle && block_size)
         input = std::make_unique<BufferedPrpSfenInputStream>(std::move(source), seed, epoch, block_size,
                                                              buffer_blocks, skip);
     else if (shuffle)
@@ -559,26 +566,39 @@ Stream<SparseBatch> *make_stream(VariantPtr cfg, int concurrency, const char *fi
                                                                     std::move(features));
 }
 extern "C" {
-EXPORT unsigned CDECL get_loader_abi_version() { return 2; }
-EXPORT const char *CDECL get_prp_last_error() { return prp_last_error.c_str(); }
-EXPORT ConfigHandle *CDECL create_variant_context(unsigned files, unsigned ranks, unsigned types,
+EXPORT unsigned LOADER_CDECL get_loader_abi_version() { return 2; }
+EXPORT const char *LOADER_CDECL get_prp_last_error() { return prp_last_error.c_str(); }
+EXPORT ConfigHandle *LOADER_CDECL create_variant_context(unsigned files, unsigned ranks, unsigned types,
                                                   unsigned pieces, unsigned kings, unsigned pockets) {
     prp_last_error.clear();
     try {
-        return new ConfigHandle(
-            std::make_shared<const VariantConfig>(files, ranks, types, pieces, kings, pockets));
+        return new ConfigHandle{
+            std::make_shared<const VariantConfig>(files, ranks, types, pieces, kings, pockets), {}};
     } catch (const std::exception &e) {
         prp_last_error = e.what();
         return nullptr;
     }
 }
-EXPORT void CDECL destroy_variant_context(ConfigHandle *h) { delete h; }
-EXPORT std::uint64_t CDECL generic_record_count(ConfigHandle *h, const char *filename, unsigned bytes) {
+EXPORT void LOADER_CDECL destroy_variant_context(ConfigHandle *h) { delete h; }
+EXPORT bool LOADER_CDECL configure_binz(ConfigHandle *h, bool verify, const char *library,
+                                 const char *variant_name, const char *variant_config) {
+    prp_last_error.clear();
+    try {
+        if (!h || !library || !variant_name || !variant_config || (*library && !*variant_name))
+            throw std::invalid_argument("Invalid BINZ checksum or replay settings");
+        h->binz = {verify, library, variant_name, variant_config};
+        return true;
+    } catch (const std::exception &e) {
+        prp_last_error = e.what();
+        return false;
+    }
+}
+EXPORT std::uint64_t LOADER_CDECL generic_record_count(ConfigHandle *h, const char *filename, unsigned bytes) {
     prp_last_error.clear();
     try {
         if (!h || !filename)
             throw std::invalid_argument("Missing variant context or filename");
-        return open_indexed_training_data_source(filename, bytes, *h)->record_count();
+        return open_indexed_training_data_source(filename, bytes, h->variant, h->binz)->record_count();
     } catch (const std::exception &e) {
         prp_last_error = e.what();
         return 0;
@@ -619,13 +639,13 @@ static Stream<SparseBatch> *create_stream_impl(ConfigHandle *h, const char *feat
         return nullptr;
     }
 }
-EXPORT Stream<SparseBatch> *CDECL create_generic_batch_stream(
+EXPORT Stream<SparseBatch> *LOADER_CDECL create_generic_batch_stream(
     ConfigHandle *h, const char *feature, int concurrency, const char *filename, int batch_size, bool cyclic,
     bool filtered, int skipping, std::uint64_t seed, std::uint64_t epoch, unsigned bytes, bool shuffle) {
     return create_stream_impl(h, feature, concurrency, filename, batch_size, cyclic, filtered, skipping, seed,
                               epoch, bytes, shuffle, 0, 0);
 }
-EXPORT Stream<SparseBatch> *CDECL create_buffered_prp_batch_stream(
+EXPORT Stream<SparseBatch> *LOADER_CDECL create_buffered_prp_batch_stream(
     ConfigHandle *h, const char *feature, int concurrency, const char *filename, int batch_size,
     bool filtered, int skipping, std::uint64_t seed, std::uint64_t epoch, unsigned bytes,
     std::uint64_t block_size, unsigned buffer_blocks) {
@@ -636,7 +656,7 @@ EXPORT Stream<SparseBatch> *CDECL create_buffered_prp_batch_stream(
     return create_stream_impl(h, feature, concurrency, filename, batch_size, false, filtered, skipping, seed,
                               epoch, bytes, true, block_size, buffer_blocks);
 }
-EXPORT SparseBatch *CDECL fetch_next_generic_batch(Stream<SparseBatch> *stream) {
+EXPORT SparseBatch *LOADER_CDECL fetch_next_generic_batch(Stream<SparseBatch> *stream) {
     prp_last_error.clear();
     try {
         if (!stream)
@@ -647,6 +667,6 @@ EXPORT SparseBatch *CDECL fetch_next_generic_batch(Stream<SparseBatch> *stream) 
         return nullptr;
     }
 }
-EXPORT void CDECL destroy_sparse_batch_stream(Stream<SparseBatch> *stream) { delete stream; }
-EXPORT void CDECL destroy_sparse_batch(SparseBatch *batch) { delete batch; }
+EXPORT void LOADER_CDECL destroy_sparse_batch_stream(Stream<SparseBatch> *stream) { delete stream; }
+EXPORT void LOADER_CDECL destroy_sparse_batch(SparseBatch *batch) { delete batch; }
 }

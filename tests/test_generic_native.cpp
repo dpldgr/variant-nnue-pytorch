@@ -23,7 +23,7 @@ static void check_packed_binz(unsigned width, bool has_kings) {
     file.path.replace_extension(".binz");
     constexpr unsigned squares = 90;
     constexpr unsigned types = 15;
-    std::vector<std::uint8_t> raw(width + 16 + 19);
+    std::vector<std::uint8_t> raw(width);
     unsigned bit = 0;
     const auto put_bits = [&](unsigned value, unsigned bits) {
         for (unsigned i = 0; i < bits; ++i, ++bit)
@@ -45,19 +45,34 @@ static void check_packed_binz(unsigned width, bool has_kings) {
     DtxTrainingRecord::put(raw.data() + width - 6, 456, 2);
     DtxTrainingRecord::put(raw.data() + width - 4, 789, 2);
     raw[width - 2] = 255;
-    DtxTrainingRecord::put(raw.data() + width + 8, width, 8);
-    auto *footer = raw.data() + width + 16;
-    std::memcpy(footer, "BINZ", 4);
-    footer[4] = 1;
-    DtxTrainingRecord::put(footer + 5, 1, 8);
-    DtxTrainingRecord::put(footer + 13, 1, 4);
-    footer[17] = width;
-    footer[18] = 1;
-    std::ofstream(file.path, std::ios::binary).write(reinterpret_cast<const char *>(raw.data()), raw.size());
+    std::vector<std::uint8_t> frame(ZSTD_compressBound(width));
+    auto codec = std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)>(ZSTD_createCCtx(), ZSTD_freeCCtx);
+    check(codec && !ZSTD_isError(ZSTD_CCtx_setParameter(codec.get(), ZSTD_c_checksumFlag, 1)),
+          "Cannot enable Zstd checksum");
+    const auto size = ZSTD_compress2(codec.get(), frame.data(), frame.size(), raw.data(), raw.size());
+    check(!ZSTD_isError(size), "Fixture compression failed");
+    constexpr unsigned payload = binz::header_size + 16 + 4;
+    std::array<std::uint8_t, payload> prefix{};
+    std::copy(binz::magic.begin(), binz::magic.end(), prefix.begin());
+    binz::put(prefix.data() + 4, binz::packedsfen, 2);
+    binz::put(prefix.data() + 6, 1, 8);
+    binz::put(prefix.data() + 14, 1, 4);
+    prefix[18] = width;
+    prefix[19] = 1;
+    binz::put(prefix.data() + 20, payload, 8);
+    binz::put(prefix.data() + 28, payload + size, 8);
+    binz::put(prefix.data() + 36, binz::crc32c(0xffffffffu, prefix.data(), 36) ^ 0xffffffffu, 4);
+    std::ofstream output(file.path, std::ios::binary);
+    output.write(reinterpret_cast<const char *>(prefix.data()), prefix.size());
+    output.write(reinterpret_cast<const char *>(frame.data()), size);
+    output.write(reinterpret_cast<const char *>(binz::trailer.data()), binz::trailer.size());
+    output.close();
 
     auto cfg = std::make_shared<const VariantConfig>(9, 10, types, 49, has_kings ? squares : 1, 1);
-    auto source = open_indexed_training_data_source(file.path.u8string(), 72, cfg);
-    check(source->record_count() == 1 && source->legacy_packed(), "BINZ footer did not select largedata");
+    BinzOptions options;
+    options.verify_checksums = true;
+    auto source = open_indexed_training_data_source(file.path.u8string(), 72, cfg, options);
+    check(source->record_count() == 1 && source->physical_block_count() == 1, "BINZ header did not select PackedSfen");
     check(source->buffer_ranges({{0, 1}}) == 1, "Could not buffer largedata record");
     bin::BatchStorage storage(cfg, 1);
     auto entry = storage.entry(0);

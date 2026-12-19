@@ -1,6 +1,6 @@
-# BINZ converter
+# BINZ v0.9.1
 
-`binz-convert` compresses headerless, fixed-width `.bin` records without changing their bytes or order. Set the input record width with `--record-bytes N`, from 1 through 255 bytes. The converter records that width in the BINZ footer. The input size must be a multiple of the record width.
+`binz-convert` compresses headerless, fixed-width `.bin` records without changing their bytes or order. Set the input record width with `--record-bytes N`, from 1 through 255 bytes. The converter records that width in the BINZ frame header. The input size must be a multiple of the record width.
 
 ```powershell
 .\binz-convert.exe .\input.bin .\output.binz
@@ -11,6 +11,21 @@ The defaults are 16,384 records per batch, 72 bytes per record, and zstd level 1
 The trainer currently decodes the 72-byte and 136-byte PackedSfen layouts, both for king-anchored and kingless variants. Training with another record layout requires a decoder for that layout.
 
 Build from the source checkout with `cmake --build <build-directory> --target binz-convert` after configuring CMake.
+
+## Train from BINZ
+
+The generic loader reads fixed-width PackedSfen (type `0x0001`) and FSF checkpoint replay (type `0x0002`). Use `--data-loader prp --prp-mode buffered` for the block and position permutations. The buffered loader tops up its shuffle window across short physical blocks and emits the remaining positions at the end of each epoch.
+
+For replay, build the optional `binz_replay` library using the same FSF source and build options as datagen.
+
+```sh
+cmake -S . -B build -DFSF_REPLAY_SOURCE=/path/to/variant-nnue-tools
+cmake --build build --config Release --target training_data_loader binz_replay
+```
+
+Pass `-DFSF_REPLAY_LARGEBOARDS=ON` or `-DFSF_REPLAY_LARGEDATA=ON` when the engine uses those build options. Put the rebuilt training data loader beside `nnue_dataset.py`. In `train.py` pass `--replay-library PATH --replay-variant NAME` and, for a custom variant, `--replay-config PATH`. In the pipeline, `--binz-record-type replay --replay-library PATH` selects replay and passes the generation's variant and INI to the trainer. The pipeline's default record type is `packedsfen`.
+
+The reader always checks the header and index CRC-32C. Pass `--binz-verify-checksum` to check Zstd payload checksums during training. To check the container, every block's payload checksum and its record count ahead of training, build and run `binz-validate CORPUS.binz`.
 
 ## Time standard-chess training
 
@@ -34,19 +49,17 @@ python .\scripts\benchmark_training.py ..\chess.bin ..\chess.019.binz `
 
 In sequential mode the benchmark reopens the finite source at the start of each epoch. The native reader walks records in file order, and with multiple feature workers the existing sequential loader may deliver neighboring batches in worker completion order. The CSV identifies the loader used for each run.
 
-## BINZ version 1
+## Frame structure
 
-The file consists of batch payloads, an offset table, and a 19-byte footer. All multibyte integers are little-endian.
+All multibyte integers are little-endian. Files may contain bytewise-concatenated frames.
 
-| Footer offset | Bytes | Value |
+| Header offset | Bytes | Value |
 | ---: | ---: | --- |
-| 0 | 4 | ASCII `BINZ` |
-| 4 | 1 | Version `1` |
-| 5 | 8 | Unsigned record count |
-| 13 | 4 | Unsigned records per batch |
-| 17 | 1 | Unsigned bytes per record |
-| 18 | 1 | Signed zstd compression level |
+| 0 | 4 | Magic `79 11 AE D8` |
+| 4 | 2 | Unsigned record type |
+| 6 | 8 | Unsigned retained position count |
+| 14 | 4 | Unsigned maximum retained positions per block |
+| 18 | 1 | Unsigned bytes per record, zero for replay |
+| 19 | 1 | Signed Zstd compression level |
 
-The number of batches is the record count divided by records per batch, rounded up. The offset table has one unsigned 8-byte offset per batch, followed by the end of the payload area. Offsets are relative to the start of the file. The first offset is zero. An empty input has just the zero end offset.
-
-For each batch, the difference between consecutive offsets is its stored size. Its decoded size follows from the record count, batch size and record width. If the sizes match, the payload is raw. A smaller payload is the sequence of standard zstd blocks from a single frame, including their 3-byte block headers. Each frame is compressed without a dictionary or checksum. To decode, prepend a standard single-segment zstd frame prefix with the decoded batch size as its frame content size. Batches are independent and the short final batch uses its actual decoded size.
+The 20-byte header is followed by one 8-byte frame-relative offset per block and an 8-byte offset to the trailer. The header and index are followed by their 4-byte CRC-32C. Each indexed payload is an independent Zstd frame containing its content size and checksum. The BINZ frame ends with `CA 19 A5 47`.

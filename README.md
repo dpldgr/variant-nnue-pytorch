@@ -144,7 +144,7 @@ target, loss, checkpoint and serialization tests.
 
 `--record-bytes N` sets the width of headerless `.bin` records, from **7 through
 144**, with a default of **72**. It applies to both training and validation
-files, with either `--data-loader` mode. BINZ gets its width from the footer.
+files, with either `--data-loader` mode. BINZ reads its record type and width from each frame header.
 Rebuild the existing data-loader library to enable the new sizes.
 
 ```bash
@@ -182,6 +182,7 @@ format, not a 72-byte compact record. For headerless `.bin`, `--record-bytes 136
 selects compact records. The BINZ trainer reader decodes 72-byte and 136-byte
 PackedSfen records for both king-anchored and kingless variants. The
 [`binz-convert`](docs/binz.md) tool accepts record widths from 1 through 255 bytes.
+BINZ also supports FSF checkpoint replay. See [BINZ training and tooling](docs/binz.md).
 DTXZ stores compressed mate-distance records.
 
 PRP checkpoints retain the width for reference. A lossless conversion preserving

@@ -38,7 +38,7 @@ class PrpLoaderState(pl.Callback):
       pl_module.print('PRP reads: global per-record random access')
 
 
-def make_data_loaders(train_filename, val_filename, feature_set, num_workers, batch_size, filtered, random_fen_skipping, main_device, epoch_size, val_size, data_loader='sequential', seed=42, record_bytes=72, prp_mode=None, prp_block_size=None, prp_buffer_blocks=None):
+def make_data_loaders(train_filename, val_filename, feature_set, num_workers, batch_size, filtered, random_fen_skipping, main_device, epoch_size, val_size, data_loader='sequential', seed=42, record_bytes=72, prp_mode=None, prp_block_size=None, prp_buffer_blocks=None, binz_options=None):
   features_name = feature_set.name
   config = getattr(feature_set, "config", None)
   if data_loader == 'prp':
@@ -46,7 +46,7 @@ def make_data_loaders(train_filename, val_filename, feature_set, num_workers, ba
                                           filtered=filtered, random_fen_skipping=random_fen_skipping,
                                           device=main_device, seed=seed, record_bytes=record_bytes, config=config,
                                           prp_mode=prp_mode, prp_block_size=prp_block_size,
-                                          prp_buffer_blocks=prp_buffer_blocks)
+                                          prp_buffer_blocks=prp_buffer_blocks, binz_options=binz_options)
     if epoch_size is not None and epoch_size != dataset.record_count:
       raise ValueError('--epoch-size must match the dataset record count ({}) with --data-loader prp.'.format(dataset.record_count))
     train = DataLoader(dataset, batch_size=None, batch_sampler=None)
@@ -54,12 +54,12 @@ def make_data_loaders(train_filename, val_filename, feature_set, num_workers, ba
   elif data_loader == 'sequential':
     epoch_size = 20000000 if epoch_size is None else epoch_size
     train_infinite = nnue_dataset.SparseBatchDataset(features_name, train_filename, batch_size, num_workers=num_workers,
-                                                   filtered=filtered, random_fen_skipping=random_fen_skipping, device=main_device, record_bytes=record_bytes, config=config)
+                                                   filtered=filtered, random_fen_skipping=random_fen_skipping, device=main_device, record_bytes=record_bytes, config=config, binz_options=binz_options)
     train = DataLoader(nnue_dataset.FixedNumBatchesDataset(train_infinite, (epoch_size + batch_size - 1) // batch_size), batch_size=None, batch_sampler=None)
   else:
     raise ValueError('Unknown data loader: ' + data_loader)
   val_infinite = nnue_dataset.SparseBatchDataset(features_name, val_filename, batch_size, filtered=filtered,
-                                                   random_fen_skipping=random_fen_skipping, device=main_device, record_bytes=record_bytes, config=config)
+                                                   random_fen_skipping=random_fen_skipping, device=main_device, record_bytes=record_bytes, config=config, binz_options=binz_options)
   # num_workers has to be 0 for sparse, and 1 for dense
   # it currently cannot work in parallel mode but it shouldn't need to
   val = DataLoader(nnue_dataset.FixedNumBatchesDataset(val_infinite, (val_size + batch_size - 1) // batch_size), batch_size=None, batch_sampler=None)
@@ -99,6 +99,11 @@ def parse_args(argv=None):
   parser.add_argument("--no-smart-fen-skipping", action='store_true', default=None, dest='no_smart_fen_skipping', help="Disable smart fen skipping (default for PRP). Sequential enables it unless disabled explicitly.")
   parser.add_argument("--random-fen-skipping", default=None, type=int, dest='random_fen_skipping', help="Skip fens randomly on average this many before using one (default: 3 for sequential, 0 for PRP).")
   parser.add_argument("--resume-from-model", dest='resume_from_model', help="Initializes training using the weights from the given .pt model")
+  parser.add_argument("--binz-verify-checksum", action="store_true",
+                      help="Validate BINZ Zstd checksums while training")
+  parser.add_argument("--replay-library", help="Path to the matching Fairy-Stockfish replay library")
+  parser.add_argument("--replay-variant", help="Fairy-Stockfish variant name for replay")
+  parser.add_argument("--replay-config", help="Fairy-Stockfish variant INI for replay")
   parser.add_argument("--epoch-size", type=int, default=None, dest='epoch_size', help="Positions per sequential epoch (default: 20000000). If specified for PRP, must equal the dataset record count.")
   parser.add_argument("--validation-size", type=int, default=1000000, dest='validation_size', help="Number of positions per validation step.")
   parser.add_argument('--save-top-k', type=int, default=10,
@@ -175,7 +180,8 @@ def main():
   main_device = trainer.strategy.root_device if trainer.strategy.root_device.index is None else 'cuda:' + str(trainer.strategy.root_device.index)
 
   print('Using c++ data loader ({})'.format(args.data_loader))
-  train, val = make_data_loaders(args.train, args.val, feature_set, args.num_workers, batch_size, not args.no_smart_fen_skipping, args.random_fen_skipping, main_device, args.epoch_size, args.validation_size, args.data_loader, args.seed, args.record_bytes, args.prp_mode, args.prp_block_size, args.prp_buffer_blocks)
+  train, val = make_data_loaders(args.train, args.val, feature_set, args.num_workers, batch_size, not args.no_smart_fen_skipping, args.random_fen_skipping, main_device, args.epoch_size, args.validation_size, args.data_loader, args.seed, args.record_bytes, args.prp_mode, args.prp_block_size, args.prp_buffer_blocks,
+                                  (args.binz_verify_checksum, args.replay_library, args.replay_variant, args.replay_config))
   if args.data_loader == 'prp':
     trainer.callbacks.append(PrpLoaderState(train.dataset))
 

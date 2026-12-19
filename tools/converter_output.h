@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 
@@ -47,6 +48,17 @@ class OutputFile {
     void write(const std::uint8_t *data, std::size_t size) {
         if (std::fwrite(data, 1, size, file_) != size)
             throw std::runtime_error("Failed to write output file");
+    }
+
+    void seek(std::uint64_t offset) {
+#ifdef _WIN32
+        if (offset > std::uint64_t(std::numeric_limits<std::int64_t>::max())
+            || _fseeki64(file_, static_cast<std::int64_t>(offset), SEEK_SET))
+#else
+        if (offset > std::uint64_t(std::numeric_limits<off_t>::max())
+            || fseeko(file_, static_cast<off_t>(offset), SEEK_SET))
+#endif
+            throw std::runtime_error("Failed to seek in output file");
     }
 
     void publish() {
