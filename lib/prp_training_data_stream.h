@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <algorithm>
+#include <future>
 #include <vector>
 #include "indexed_training_data_source.h"
 #include "nnue_training_data_stream.h"
@@ -132,7 +133,9 @@ class IndexedBlockPrpStream : public BasicSfenInputStream {
     const std::vector<bin::TrainingDataEntry> *pending = nullptr;
     std::function<bool(const bin::TrainingDataEntry &)> skip;
     std::size_t pending_at = 0;
-    Index next_block = 0, buffered = 0, head = 0, group = 0, active = 0, used = 0, consumed = 0;
+    Index next_block = 0, head = 0, group = 0, active = 0, used = 0, consumed = 0;
+    // Destroy this first so an outstanding refill finishes before its storage is freed.
+    std::future<void> refill;
 
     static Index window_size(Index block_size, unsigned blocks, Index count) {
         if (!block_size || !blocks)
@@ -149,17 +152,19 @@ class IndexedBlockPrpStream : public BasicSfenInputStream {
         return unsigned(capacity);
     }
 
-    void fill(Index target) {
-        while (buffered < target) {
+    void fill_window(Index start) {
+        const auto target = std::min(window, count - start);
+        Index written = 0;
+        while (written < target) {
             if (!pending) {
                 if (next_block == source->physical_block_count())
-                    break;
+                    throw std::runtime_error("BINZ contains fewer positions than declared");
                 pending = &source->read_block(outer(next_block++));
                 pending_at = 0;
             }
-            const auto n = std::min<Index>(capacity - buffered, pending->size() - pending_at);
+            const auto n = std::min<Index>(target - written, pending->size() - pending_at);
             for (Index j = 0; j < n; ++j) {
-                const auto i = (head + buffered++) % capacity;
+                const auto i = (start + written++) % capacity;
                 auto &row = ring[std::size_t(i)];
                 row = rows.entry(unsigned(i));
                 bin::copy_entry((*pending)[pending_at++], row);
@@ -167,23 +172,23 @@ class IndexedBlockPrpStream : public BasicSfenInputStream {
             if (pending_at == pending->size())
                 pending = nullptr;
         }
+        if (start + target == count && (pending || next_block != source->physical_block_count()))
+            throw std::runtime_error("BINZ contains more positions than declared");
     }
 
     void start_window() {
-        head = (head + active) % capacity;
-        buffered -= active;
-        if (consumed == count) {
-            if (buffered || pending || next_block != source->physical_block_count())
-                throw std::runtime_error("BINZ contains more positions than declared");
-            return;
-        }
-        fill(group ? capacity : window);
+        if (refill.valid())
+            refill.get();
+        else
+            fill_window(consumed);
+        head = consumed % capacity;
         active = std::min(window, count - consumed);
-        if (buffered < active)
-            throw std::runtime_error("BINZ contains fewer positions than declared");
         inner.emplace(active, RecordPermutation::mix(seed ^ UINT64_C(0x7265636f72647072) ^
                                                       RecordPermutation::mix(group++)), epoch);
         used = 0;
+        const auto next = consumed + active;
+        if (next < count)
+            refill = std::async(std::launch::async, [this, next] { fill_window(next); });
     }
 
   public:
@@ -210,8 +215,6 @@ class IndexedBlockPrpStream : public BasicSfenInputStream {
                 start_window();
             bin::copy_entry(ring[std::size_t((head + (*inner)(used++)) % capacity)], entry);
             ++consumed;
-            if (consumed == count)
-                start_window();
             if (!skip || !skip(entry))
                 return true;
         }
