@@ -118,6 +118,110 @@ class BufferedPrpSfenInputStream : public BasicSfenInputStream {
     std::function<bool(const bin::TrainingDataEntry &)> m_skip;
 };
 
+// For BINZ v0.9.1 the first permutation visits actual indexed blocks. The
+// second sees contiguous windows of decoded positions, even across short blocks.
+class IndexedBlockPrpStream : public BasicSfenInputStream {
+    using Index = IndexedTrainingDataSource::Index;
+    std::unique_ptr<IndexedTrainingDataSource> source;
+    Index count, window, capacity;
+    std::uint64_t seed, epoch;
+    RecordPermutation outer;
+    std::optional<RecordPermutation> inner;
+    bin::BatchStorage rows, single;
+    std::vector<bin::TrainingDataEntry> ring;
+    const std::vector<bin::TrainingDataEntry> *pending = nullptr;
+    std::function<bool(const bin::TrainingDataEntry &)> skip;
+    std::size_t pending_at = 0;
+    Index next_block = 0, buffered = 0, head = 0, group = 0, active = 0, used = 0, consumed = 0;
+
+    static Index window_size(Index block_size, unsigned blocks, Index count) {
+        if (!block_size || !blocks)
+            throw std::invalid_argument("PRP block size and buffer block count must be positive");
+        if (block_size > count / blocks)
+            return count;
+        return block_size * blocks;
+    }
+
+    static unsigned ring_capacity(Index window, Index count) {
+        const auto capacity = window + std::min(window, count - window);
+        if (capacity > std::numeric_limits<unsigned>::max())
+            throw std::length_error("BINZ PRP ring exceeds row capacity");
+        return unsigned(capacity);
+    }
+
+    void fill(Index target) {
+        while (buffered < target) {
+            if (!pending) {
+                if (next_block == source->physical_block_count())
+                    break;
+                pending = &source->read_block(outer(next_block++));
+                pending_at = 0;
+            }
+            const auto n = std::min<Index>(capacity - buffered, pending->size() - pending_at);
+            for (Index j = 0; j < n; ++j) {
+                const auto i = (head + buffered++) % capacity;
+                auto &row = ring[std::size_t(i)];
+                row = rows.entry(unsigned(i));
+                bin::copy_entry((*pending)[pending_at++], row);
+            }
+            if (pending_at == pending->size())
+                pending = nullptr;
+        }
+    }
+
+    void start_window() {
+        head = (head + active) % capacity;
+        buffered -= active;
+        if (consumed == count) {
+            if (buffered || pending || next_block != source->physical_block_count())
+                throw std::runtime_error("BINZ contains more positions than declared");
+            return;
+        }
+        fill(group ? capacity : window);
+        active = std::min(window, count - consumed);
+        if (buffered < active)
+            throw std::runtime_error("BINZ contains fewer positions than declared");
+        inner.emplace(active, RecordPermutation::mix(seed ^ UINT64_C(0x7265636f72647072) ^
+                                                      RecordPermutation::mix(group++)), epoch);
+        used = 0;
+    }
+
+  public:
+    IndexedBlockPrpStream(std::unique_ptr<IndexedTrainingDataSource> input, std::uint64_t seed_,
+                          std::uint64_t epoch_, Index block_size, unsigned buffer_blocks,
+                          std::function<bool(const bin::TrainingDataEntry &)> skip_)
+        : source(std::move(input)), count(source->record_count()),
+          window(window_size(block_size, buffer_blocks, count)), capacity(ring_capacity(window, count)),
+          seed(seed_), epoch(epoch_),
+          outer(source->physical_block_count(), RecordPermutation::mix(seed ^ UINT64_C(0x626c6f636b707270)), epoch),
+          rows(source->config(), unsigned(capacity)), single(source->config(), 1),
+          ring(std::size_t(capacity)), skip(std::move(skip_)) {}
+
+    std::optional<bin::TrainingDataEntry> next() override {
+        auto entry = single.entry(0);
+        if (!next_into(entry))
+            return std::nullopt;
+        return entry;
+    }
+
+    bool next_into(bin::TrainingDataEntry &entry) override {
+        while (consumed < count) {
+            if (used == active)
+                start_window();
+            bin::copy_entry(ring[std::size_t((head + (*inner)(used++)) % capacity)], entry);
+            ++consumed;
+            if (consumed == count)
+                start_window();
+            if (!skip || !skip(entry))
+                return true;
+        }
+        return false;
+    }
+
+    VariantPtr config() const override { return source->config(); }
+    bool eof() const override { return consumed == count; }
+};
+
 class IndexedSequentialInputStream : public BasicSfenInputStream {
   public:
     IndexedSequentialInputStream(std::unique_ptr<IndexedTrainingDataSource> source, bool cyclic,

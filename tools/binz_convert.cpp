@@ -1,4 +1,5 @@
 #include "converter_output.h"
+#include "../lib/binz_frame.h"
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -45,10 +46,7 @@ std::size_t check_zstd(std::size_t result) {
     return result;
 }
 
-void put_le(std::uint8_t *destination, std::uint64_t value, unsigned bytes) {
-    for (unsigned i = 0; i < bytes; ++i)
-        destination[i] = std::uint8_t(value >> (8 * i));
-}
+namespace binz = training_data::binz;
 
 void convert(const fs::path &input, const fs::path &output, const Options &options) {
     std::ifstream source(input, std::ios::binary | std::ios::ate);
@@ -64,22 +62,24 @@ void convert(const fs::path &input, const fs::path &output, const Options &optio
     const auto records = source_size / options.record_bytes;
     const auto blocks = records / options.block_records + (records % options.block_records != 0);
     const auto block_bytes = std::min<std::uint64_t>(records, options.block_records) * options.record_bytes;
-    std::vector<std::uint64_t> offsets{0};
-    if (blocks >= offsets.max_size())
+    std::vector<std::uint64_t> offsets;
+    if (blocks >= offsets.max_size() || blocks > (std::numeric_limits<std::uint64_t>::max() - 32) / 8)
         throw std::runtime_error("BINZ index is too large");
     offsets.reserve(std::size_t(blocks + 1));
+    offsets.push_back(32 + blocks * 8);
     if (block_bytes > std::vector<std::uint8_t>().max_size()
         || block_bytes > std::uint64_t(std::numeric_limits<std::streamsize>::max()))
         throw std::runtime_error("BINZ batch size is too large");
 
     training_tools::OutputFile destination(output);
+    destination.seek(offsets.front());
     std::vector<std::uint8_t> raw(static_cast<std::size_t>(block_bytes));
     std::vector<std::uint8_t> frame(check_zstd(ZSTD_compressBound(raw.size())));
     std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> codec(ZSTD_createCCtx(), ZSTD_freeCCtx);
     if (!codec)
         throw std::bad_alloc();
     check_zstd(ZSTD_CCtx_setParameter(codec.get(), ZSTD_c_compressionLevel, options.level));
-    check_zstd(ZSTD_CCtx_setParameter(codec.get(), ZSTD_c_checksumFlag, 0));
+    check_zstd(ZSTD_CCtx_setParameter(codec.get(), ZSTD_c_checksumFlag, 1));
 
     for (auto remaining = source_size; remaining != 0;) {
         const auto decoded = std::size_t(std::min(remaining, block_bytes));
@@ -87,13 +87,10 @@ void convert(const fs::path &input, const fs::path &output, const Options &optio
             throw std::runtime_error("Truncated BIN input");
         const auto frame_size = check_zstd(ZSTD_compress2(codec.get(), frame.data(), frame.size(),
                                                          raw.data(), decoded));
-        const auto prefix = check_zstd(ZSTD_frameHeaderSize(frame.data(), frame_size));
-        const auto compressed = frame_size - prefix;
-        // Keep the standard zstd block headers. Equal lengths signal the raw fallback.
-        const bool use_compressed = compressed < decoded;
-        const auto stored = use_compressed ? compressed : decoded;
-        destination.write(use_compressed ? frame.data() + prefix : raw.data(), stored);
-        offsets.push_back(offsets.back() + stored);
+        destination.write(frame.data(), frame_size);
+        if (frame_size > std::numeric_limits<std::uint64_t>::max() - offsets.back())
+            throw std::length_error("BINZ block offset overflow");
+        offsets.push_back(offsets.back() + frame_size);
         remaining -= decoded;
         if ((offsets.size() - 1) % 256 == 0)
             std::cout << offsets.size() - 1 << '/' << blocks << " batches written\n" << std::flush;
@@ -101,22 +98,31 @@ void convert(const fs::path &input, const fs::path &output, const Options &optio
     if (source.peek() != std::char_traits<char>::eof() || source.bad())
         throw std::runtime_error("BIN input changed size or failed during conversion");
 
+    destination.write(binz::trailer.data(), binz::trailer.size());
+    destination.seek(0);
+    std::array<std::uint8_t, binz::header_size> header{};
+    std::copy(binz::magic.begin(), binz::magic.end(), header.begin());
+    binz::put(header.data() + 4, binz::packedsfen, 2);
+    binz::put(header.data() + 6, records, 8);
+    binz::put(header.data() + 14, options.block_records, 4);
+    header[18] = options.record_bytes;
+    header[19] = std::uint8_t(options.level);
+    auto crc = binz::crc32c(0xffffffffu, header.data(), header.size());
+    destination.write(header.data(), header.size());
     for (const auto offset : offsets) {
         std::array<std::uint8_t, 8> entry;
-        put_le(entry.data(), offset, entry.size());
+        binz::put(entry.data(), offset, entry.size());
+        crc = binz::crc32c(crc, entry.data(), entry.size());
         destination.write(entry.data(), entry.size());
     }
-    std::array<std::uint8_t, 19> footer{'B', 'I', 'N', 'Z', 1};
-    put_le(footer.data() + 5, records, 8);
-    put_le(footer.data() + 13, options.block_records, 4);
-    footer[17] = options.record_bytes;
-    footer[18] = std::uint8_t(options.level);
-    destination.write(footer.data(), footer.size());
+    std::array<std::uint8_t, 4> checksum;
+    binz::put(checksum.data(), crc ^ 0xffffffffu, checksum.size());
+    destination.write(checksum.data(), checksum.size());
     destination.publish();
 
-    std::cout << records << " records, " << blocks << " batches, zstd level " << options.level
+    std::cout << records << " records, " << blocks << " blocks, zstd level " << options.level
               << ", " << source_size << " input bytes, "
-              << offsets.back() + 8 * offsets.size() + footer.size() << " output bytes\n";
+              << offsets.back() + binz::trailer.size() << " output bytes\n";
 }
 
 void usage(std::ostream &out) {

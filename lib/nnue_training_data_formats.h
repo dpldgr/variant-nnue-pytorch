@@ -79,6 +79,15 @@ struct TrainingDataEntry {
     std::uint16_t move = 0, ply = 1;
     std::int16_t score = 0, result = 0;
 };
+inline void copy_entry(const TrainingDataEntry &from, TrainingDataEntry &to) {
+    auto board = to.pos.board;
+    auto hands = to.pos.hands;
+    to = from;
+    to.pos.board = board;
+    to.pos.hands = hands;
+    std::copy_n(from.pos.board, from.pos.config->squares, board);
+    std::copy_n(from.pos.hands, from.pos.config->colored_types, hands);
+}
 // Each feature worker owns one slab. Record views never allocate or own buffers.
 class BatchStorage {
     training_data::VariantPtr config;
