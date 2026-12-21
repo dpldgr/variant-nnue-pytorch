@@ -16,14 +16,15 @@ Build from the source checkout with `cmake --build <build-directory> --target bi
 
 The generic loader reads fixed-width PackedSfen (type `0x0001`) and FSF checkpoint replay (type `0x0002`). Use `--data-loader prp --prp-mode buffered` for the block and position permutations. The buffered loader tops up its shuffle window across short physical blocks and emits the remaining positions at the end of each epoch.
 
-For replay, build the optional `binz_replay` library using the same FSF source and build options as datagen.
+Replay requires FSF variant rules matching datagen. The library build must accommodate
+the variant's files, ranks, and piece types. Its internal square stride can differ from datagen's.
 
 ```sh
 cmake -S . -B build -DFSF_REPLAY_SOURCE=/path/to/variant-nnue-tools
 cmake --build build --config Release --target training_data_loader binz_replay
 ```
 
-Pass `-DFSF_REPLAY_LARGEBOARDS=ON` or `-DFSF_REPLAY_LARGEDATA=ON` when the engine uses those build options. Put the rebuilt training data loader beside `nnue_dataset.py`. In `train.py` pass `--replay-library PATH --replay-variant NAME` and, for a custom variant, `--replay-config PATH`. In the pipeline, `--binz-record-type replay --replay-library PATH` selects replay and passes the generation's variant and INI to the trainer. The pipeline's default record type is `packedsfen`.
+Use `-DFSF_REPLAY_LARGEBOARDS=ON` for variants that require the larger board. Put the rebuilt training data loader beside `nnue_dataset.py`. In `train.py` pass `--replay-library PATH --replay-variant NAME` and, for a custom variant, `--replay-config PATH`. In the pipeline, `--binz-record-type replay --replay-library PATH` selects replay and passes the generation's variant and INI to the trainer. The pipeline's default record type is `packedsfen`.
 
 The reader always checks the header and index CRC-32C. Pass `--binz-verify-checksum` to check Zstd payload checksums during training. To check the container, every block's payload checksum and its record count ahead of training, build and run `binz-validate CORPUS.binz`.
 
@@ -59,7 +60,30 @@ All multibyte integers are little-endian. Files may contain bytewise-concatenate
 | 4 | 2 | Unsigned record type |
 | 6 | 8 | Unsigned retained position count |
 | 14 | 4 | Unsigned maximum retained positions per block |
-| 18 | 1 | Unsigned bytes per record, zero for replay |
+| 18 | 1 | PackedSfen record bytes or replay ID widths |
 | 19 | 1 | Signed Zstd compression level |
 
 The 20-byte header is followed by one 8-byte frame-relative offset per block and an 8-byte offset to the trailer. The header and index are followed by their 4-byte CRC-32C. Each indexed payload is an independent Zstd frame containing its content size and checksum. The BINZ frame ends with `CA 19 A5 47`.
+
+### Checkpoint replay moves
+
+For replay, the high nibble of byte 18 gives the square ID width minus one,
+and the low nibble gives the piece ID width minus one. A zero width byte
+identifies the retired development format containing native FSF moves.
+
+The decompressed block starts with a little-endian 32-bit move count.
+The move stream follows and uses consecutive bits, least significant bit
+first. An 8-bit tag gives the move kind in bits 0–3 and the presence of
+piece and auxiliary fields in bits 4 and 5. Bits 6 and 7 are clear.
+The kinds from 0 through 10 are normal, en passant, castling, promotion,
+drop, piece promotion, piece demotion, pass, wall drop, Cambodian king
+leap, and Cambodian fers leap.
+
+Squares use variant-local rank-major order and are stored origin first.
+Castling stores the castler origin followed by the rook origin. A pass
+has no fields, a drop has only a destination, and a wall drop has only a
+wall square. Piece IDs use the lexicographic order of the variant's white
+piece symbols. An auxiliary field stores a pocket piece ID on a drop
+or a gate or wall square on other moves. The stream pads its final
+byte with zero bits. The exclusion bitmap, game-start bitmap, retained
+scores, outcomes, and optional FEN checkpoint follow in that order.

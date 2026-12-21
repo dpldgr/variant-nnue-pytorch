@@ -70,11 +70,12 @@ public:
             throw std::runtime_error(error.data());
     }
 
-    void decode(const std::string &fen, const std::vector<std::uint32_t> &moves,
+    void decode(const std::string &fen, unsigned descriptor, const std::uint8_t *moves,
+                std::size_t size, std::size_t move_count,
                 const std::uint8_t *excluded, const std::uint8_t *starts,
                 std::vector<std::uint16_t> &rows, std::size_t count) {
         std::array<char, 512> error{};
-        if (!decode_fn(context.get(), fen.c_str(), moves.data(), moves.size(),
+        if (!decode_fn(context.get(), fen.c_str(), descriptor, moves, size, move_count,
                        excluded, starts, rows.data(), count, error.data(), error.size()))
             throw std::runtime_error(error.data());
     }
