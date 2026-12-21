@@ -60,11 +60,11 @@ class BinzTrainingDataSource final : public IndexedTrainingDataSource {
     void load_index(Index length) {
         for (Index offset = 0; offset < length;) {
             if (length - offset < 36)
-                throw std::runtime_error("Truncated BINZ v0.9.1 frame");
+                throw std::runtime_error("Truncated BINZ v0.9.2 frame");
             std::array<std::uint8_t, binz::header_size> header;
             read(offset, header.data(), header.size());
             if (!std::equal(binz::magic.begin(), binz::magic.end(), header.begin()))
-                throw std::runtime_error("Expected BINZ v0.9.1 frame magic");
+                throw std::runtime_error("Expected BINZ v0.9.2 frame magic");
             const auto type = unsigned(binz::get(header.data() + 4, 2));
             const auto count = binz::get(header.data() + 6, 8);
             const auto block_size = binz::get(header.data() + 14, 4);

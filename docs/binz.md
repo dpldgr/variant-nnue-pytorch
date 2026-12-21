@@ -1,4 +1,4 @@
-# BINZ v0.9.1
+# BINZ v0.9.2
 
 `binz-convert` compresses headerless, fixed-width `.bin` records without changing their bytes or order. Set the input record width with `--record-bytes N`, from 1 through 255 bytes. The converter records that width in the BINZ frame header. The input size must be a multiple of the record width.
 
@@ -56,14 +56,14 @@ All multibyte integers are little-endian. Files may contain bytewise-concatenate
 
 | Header offset | Bytes | Value |
 | ---: | ---: | --- |
-| 0 | 4 | Magic `79 11 AE D8` |
+| 0 | 4 | Magic `FD 08 79 93` |
 | 4 | 2 | Unsigned record type |
 | 6 | 8 | Unsigned retained position count |
 | 14 | 4 | Unsigned maximum retained positions per block |
 | 18 | 1 | PackedSfen record bytes or replay ID widths |
 | 19 | 1 | Signed Zstd compression level |
 
-The 20-byte header is followed by one 8-byte frame-relative offset per block and an 8-byte offset to the trailer. The header and index are followed by their 4-byte CRC-32C. Each indexed payload is an independent Zstd frame containing its content size and checksum. The BINZ frame ends with `CA 19 A5 47`.
+The 20-byte header is followed by one 8-byte frame-relative offset per block and an 8-byte offset to the trailer. The header and index are followed by their 4-byte CRC-32C. Each indexed payload is an independent Zstd frame containing its content size and checksum. The BINZ frame ends with `EB 69 B8 7E`.
 
 ### Checkpoint replay moves
 

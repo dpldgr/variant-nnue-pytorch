@@ -119,7 +119,7 @@ class BufferedPrpSfenInputStream : public BasicSfenInputStream {
     std::function<bool(const bin::TrainingDataEntry &)> m_skip;
 };
 
-// For BINZ v0.9.1 the first permutation visits actual indexed blocks. The
+// For BINZ v0.9.2 the first permutation visits actual indexed blocks. The
 // second sees contiguous windows of decoded positions, even across short blocks.
 class IndexedBlockPrpStream : public BasicSfenInputStream {
     using Index = IndexedTrainingDataSource::Index;

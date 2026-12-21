@@ -4,8 +4,8 @@
 #include <cstdint>
 
 namespace training_data::binz {
-inline constexpr std::array<std::uint8_t, 4> magic{0x79, 0x11, 0xae, 0xd8};
-inline constexpr std::array<std::uint8_t, 4> trailer{0xca, 0x19, 0xa5, 0x47};
+inline constexpr std::array<std::uint8_t, 4> magic{0xfd, 0x08, 0x79, 0x93};
+inline constexpr std::array<std::uint8_t, 4> trailer{0xeb, 0x69, 0xb8, 0x7e};
 inline constexpr unsigned header_size = 20;
 inline constexpr unsigned packedsfen = 1;
 inline constexpr unsigned replay = 2;
