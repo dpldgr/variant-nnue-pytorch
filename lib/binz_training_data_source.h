@@ -1,6 +1,7 @@
 #pragma once
 #include "binz_frame.h"
 #include "binz_replay_library.h"
+#include "binz_replay_wire.h"
 #include "indexed_data_source.h"
 #include <cstring>
 #include <fstream>
@@ -36,7 +37,6 @@ class BinzTrainingDataSource final : public IndexedTrainingDataSource {
     std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> codec{ZSTD_createDCtx(), ZSTD_freeDCtx};
     std::unique_ptr<ReplayLibrary> replay;
     std::vector<std::uint8_t> stored, decoded;
-    std::vector<std::uint32_t> moves;
     std::vector<std::uint16_t> replay_rows;
     std::vector<bin::TrainingDataEntry> entries;
     std::unique_ptr<bin::BatchStorage> packed_rows, buffered_rows;
@@ -60,19 +60,20 @@ class BinzTrainingDataSource final : public IndexedTrainingDataSource {
     void load_index(Index length) {
         for (Index offset = 0; offset < length;) {
             if (length - offset < 36)
-                throw std::runtime_error("Truncated BINZ v0.9.1 frame");
+                throw std::runtime_error("Truncated BINZ v0.9.2 frame");
             std::array<std::uint8_t, binz::header_size> header;
             read(offset, header.data(), header.size());
             if (!std::equal(binz::magic.begin(), binz::magic.end(), header.begin()))
-                throw std::runtime_error("Expected BINZ v0.9.1 frame magic");
+                throw std::runtime_error("Expected BINZ v0.9.2 frame magic");
             const auto type = unsigned(binz::get(header.data() + 4, 2));
             const auto count = binz::get(header.data() + 6, 8);
             const auto block_size = binz::get(header.data() + 14, 4);
             const auto width = unsigned(header[18]);
             if (!block_size || count > std::numeric_limits<Index>::max() - total)
                 throw std::runtime_error("Invalid BINZ frame position count");
-            if ((type == binz::packedsfen && !width)
-                || (type == binz::replay && width) || (type != binz::packedsfen && type != binz::replay))
+            if (type == binz::replay && !width)
+                throw std::runtime_error("Native replay records must be regenerated with portable datagen");
+            if ((type == binz::packedsfen && !width) || (type != binz::packedsfen && type != binz::replay))
                 throw std::runtime_error("Unsupported BINZ record type or width");
             std::array<std::uint8_t, 8> word;
             read(offset + header.size(), word.data(), word.size());
@@ -122,12 +123,21 @@ class BinzTrainingDataSource final : public IndexedTrainingDataSource {
         if (decoded.size() < 4)
             throw std::runtime_error("Truncated BINZ replay block");
         const auto moves = std::size_t(binz::get(decoded.data(), 4));
-        if (!moves || moves > (decoded.size() - 4) / 4)
+        if (!moves || moves > decoded.size() - 4)
             throw std::runtime_error("Invalid BINZ replay move count");
         const auto mask_size = (moves + 7) / 8;
-        if (2 * mask_size > decoded.size() - 4 - 4 * moves)
-            throw std::runtime_error("Truncated BINZ replay bitmaps");
-        const auto excluded = decoded.data() + 4 + 4 * moves;
+        const binz_wire::Widths widths(frame.width);
+        const auto end = decoded.data() + decoded.size();
+        binz_wire::Reader reader(decoded.data() + 4, decoded.size() - 4);
+        for (std::size_t i = 0; i < moves; ++i) {
+            unsigned tag;
+            if (!reader.get(8, tag) || !binz_wire::valid_tag(tag) ||
+                !reader.skip(binz_wire::payload_bits(tag, widths)))
+                throw std::runtime_error("Invalid BINZ portable move stream");
+        }
+        const auto excluded = reader.end();
+        if (!excluded || 2 * mask_size > std::size_t(end - excluded))
+            throw std::runtime_error("Truncated BINZ replay bitmaps or invalid padding");
         const auto starts = excluded + mask_size;
         const auto scores = starts + mask_size;
         std::size_t count = 0, segments = !bit(starts, 0);
@@ -215,15 +225,14 @@ class BinzTrainingDataSource final : public IndexedTrainingDataSource {
                     throw std::runtime_error("BINZ replay requires a matching FSF replay library and variant");
                 replay = std::make_unique<ReplayLibrary>(options, *cfg);
             }
-            moves.resize(parts.moves);
-            for (std::size_t j = 0; j < parts.moves; ++j)
-                moves[j] = std::uint32_t(binz::get(decoded.data() + 4 + 4 * j, 4));
             const auto stride = cfg->row_size + 2;
             if (parts.count > replay_rows.max_size() / stride)
                 throw std::length_error("BINZ replay rows exceed addressable memory");
             replay_rows.resize(parts.count * stride);
             const std::string fen(parts.fen, static_cast<const std::uint8_t *>(decoded.data()) + decoded.size());
-            replay->decode(fen, moves, parts.excluded, parts.starts, replay_rows, parts.count);
+            const auto move_start = decoded.data() + 4;
+            replay->decode(fen, frame.width, move_start, std::size_t(parts.excluded - move_start),
+                           parts.moves, parts.excluded, parts.starts, replay_rows, parts.count);
             entries.resize(parts.count);
             std::size_t emitted = 0, segment = bit(parts.starts, 0) ? 0 : 1;
             for (std::size_t j = 0; j < parts.moves; ++j) {

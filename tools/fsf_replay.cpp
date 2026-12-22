@@ -1,4 +1,5 @@
 #include "bitboard.h"
+#include "binz_replay_move.h"
 #include "endgame.h"
 #include "evaluate.h"
 #include "misc.h"
@@ -83,13 +84,14 @@ struct Replay {
     unsigned files, ranks, types, king_squares;
     std::array<std::uint16_t, PIECE_NB> ids{};
     std::vector<StateInfo, AlignedAllocator<StateInfo>> states;
+    Tools::ReplayMoveCodec move_codec;
 
     Replay(const Variant *v, unsigned f, unsigned r, unsigned t, unsigned k)
-        : rules(v), files(f), ranks(r), types(t), king_squares(k) {
+        : rules(v), files(f), ranks(r), types(t), king_squares(k), move_codec(*v) {
         StateInfo state;
         Position pos;
         pos.set(rules, rules->startFen, false, &state, nullptr);
-        if (sizeof(Move) != sizeof(std::uint32_t) || pos.files() != files || pos.ranks() != ranks ||
+        if (unsigned(pos.files()) != files || unsigned(pos.ranks()) != ranks ||
             unsigned(popcount(pos.piece_types())) != types || bool(pos.nnue_king()) != (king_squares > 1))
             throw std::invalid_argument("FSF build or variant does not match the trainer configuration");
 
@@ -121,7 +123,8 @@ struct Replay {
         row[coloured_types + 1] = pos.side_to_move();
     }
 
-    void decode(const char *checkpoint, const std::uint32_t *moves, std::size_t count,
+    template<class NextMove>
+    void decode(const char *checkpoint, NextMove next_move, std::size_t count,
                 const std::uint8_t *excluded, const std::uint8_t *starts, std::uint16_t *rows,
                 std::size_t expected) {
         const auto bit = [](const std::uint8_t *flags, std::size_t i) { return (flags[i / 8] >> (i % 8)) & 1u; };
@@ -155,9 +158,9 @@ struct Replay {
                     throw std::runtime_error("Replay emits more positions than expected");
                 emit(pos, rows + stride * actual++);
             }
-            const auto move = Move(moves[i]);
+            const auto move = next_move(pos, i);
             if (!is_ok(move) || !pos.pseudo_legal(move) || !pos.legal(move))
-                throw std::runtime_error("Invalid played move " + std::to_string(moves[i]) +
+                throw std::runtime_error("Invalid played move " + std::to_string(std::uint64_t(move)) +
                                          " at block move " + std::to_string(i) + ": " + pos.fen());
             pos.do_move(move, states[++ply]);
         }
@@ -183,13 +186,25 @@ REPLAY_EXPORT void *binz_replay_open(const char *name, const char *path, unsigne
 
 REPLAY_EXPORT void binz_replay_close(void *ctx) { delete static_cast<Replay *>(ctx); }
 
-REPLAY_EXPORT bool binz_replay_decode(void *ctx, const char *fen, const std::uint32_t *moves,
-                                      std::size_t count, const std::uint8_t *excluded,
-                                      const std::uint8_t *starts, std::uint16_t *rows,
-                                      std::size_t expected, char *error, std::size_t capacity) {
+REPLAY_EXPORT bool binz_replay_decode(void *ctx, const char *fen, unsigned descriptor,
+    const std::uint8_t *moves, std::size_t size, std::size_t count, const std::uint8_t *excluded,
+    const std::uint8_t *starts, std::uint16_t *rows, std::size_t expected,
+    char *error, std::size_t capacity) {
     try {
         const std::lock_guard lock(engine().mutex);
-        static_cast<Replay *>(ctx)->decode(fen, moves, count, excluded, starts, rows, expected);
+        auto *replay = static_cast<Replay *>(ctx);
+        const binz_wire::Widths fields(descriptor);
+        if (!descriptor || descriptor > 255 || !replay->move_codec.supports(fields))
+            throw std::runtime_error("Invalid portable replay ID widths");
+        binz_wire::Reader reader(moves, size);
+        replay->decode(fen, [&](const Position& pos, std::size_t i) {
+            Move move;
+            if (!replay->move_codec.decode(reader, fields, pos, move))
+                throw std::runtime_error("Invalid portable delta at block move " + std::to_string(i));
+            return move;
+        }, count, excluded, starts, rows, expected);
+        if (reader.end() != moves + size)
+            throw std::runtime_error("Invalid portable replay move stream length");
         return true;
     } catch (const std::exception &e) {
         std::snprintf(error, capacity, "%s", e.what());
