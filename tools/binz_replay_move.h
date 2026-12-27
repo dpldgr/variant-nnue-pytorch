@@ -109,6 +109,9 @@ public:
         if (!reader.get(8, tag) || !valid_tag(tag))
             return false;
         const auto kind = tag & kind_mask;
+        // This adapter targets the legacy FSF tools tree. Lion replay needs the runtime-geometry DLL.
+        if (kind == lion)
+            return false;
         const auto our_pieces = pos.pieces(pos.side_to_move());
         if (kind == pass || kind == drop_wall) {
             if (!our_pieces)

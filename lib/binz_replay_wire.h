@@ -9,11 +9,12 @@ namespace binz_wire {
 
 enum Kind : unsigned {
     normal, en_passant, castle, promotion, drop, piece_promotion, piece_demotion,
-    pass, drop_wall, cambodian_king, cambodian_fers
+    pass, drop_wall, cambodian_king, cambodian_fers, lion
 };
 constexpr unsigned kind_mask = 15;
 constexpr unsigned piece_flag = 16;
 constexpr unsigned auxiliary_flag = 32;
+constexpr unsigned lion_square_bits = 8;
 
 struct Widths {
     unsigned square, piece;
@@ -30,9 +31,9 @@ inline unsigned bit_width(unsigned max_id) {
 inline bool valid_tag(unsigned tag) {
     const auto kind = tag & kind_mask;
     const bool piece = tag & piece_flag, auxiliary = tag & auxiliary_flag;
-    if ((tag & 0xc0) || kind > cambodian_fers)
+    if ((tag & 0xc0) || kind > lion)
         return false;
-    if (kind == pass || kind == drop_wall)
+    if (kind == pass || kind == drop_wall || kind == lion)
         return !piece && !auxiliary;
     if (kind == drop || kind == promotion)
         return piece;
@@ -40,12 +41,14 @@ inline bool valid_tag(unsigned tag) {
 }
 
 inline unsigned square_fields(unsigned kind) {
+    if (kind == lion)
+        return 3;
     return kind == pass ? 0 : (kind == drop || kind == drop_wall) ? 1 : 2;
 }
 
 inline unsigned payload_bits(unsigned tag, Widths widths) {
     const auto kind = tag & kind_mask;
-    return square_fields(kind) * widths.square
+    return square_fields(kind) * (kind == lion ? lion_square_bits : widths.square)
          + ((tag & piece_flag) ? widths.piece : 0)
          + ((tag & auxiliary_flag) ? (kind == drop ? widths.piece : widths.square) : 0);
 }
