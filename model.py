@@ -12,6 +12,11 @@ L1 = 512
 L2 = 16
 L3 = 32
 
+QUICK_WIDTH = 256
+QUICK_ACTIVATIONS = ('screlu', 'crelu')
+QUICK_INPUT_SCALE = 127
+QUICK_OUTPUT_SCALE = 9600
+
 def coalesce_ft_weights(model, layer):
   weight = layer.weight.data
   indices = model.feature_set.get_virtual_to_real_features_gather_indices()
@@ -158,6 +163,9 @@ class NNUE(pl.LightningModule):
       checkpoint['variant_config'] = config.to_dict()
 
   def on_load_checkpoint(self, checkpoint):
+    activation = getattr(self, 'activation', None)
+    if activation is not None and checkpoint.get('hyper_parameters', {}).get('activation') != activation:
+      raise ValueError('Quick Starter checkpoint activation does not match the model')
     config = getattr(self.feature_set, 'config', None)
     if config is not None and 'variant_config' in checkpoint:
       import variant
@@ -348,21 +356,68 @@ class NNUE(pl.LightningModule):
   def test_step(self, batch, batch_idx):
     self.step_(batch, batch_idx, 'test_loss')
 
-  def configure_optimizers(self):
+  def _training_parameters(self, lr):
     # Train with a lower LR on the output layer
-    LR = 1.5e-3
-    train_params = [
-      {'params' : get_parameters([self.input]), 'lr' : LR, 'gc_dim' : 0 },
-      {'params' : [self.layer_stacks.l1_fact.weight], 'lr' : LR },
-      {'params' : [self.layer_stacks.l1.weight], 'lr' : LR },
-      {'params' : [self.layer_stacks.l1.bias], 'lr' : LR },
-      {'params' : [self.layer_stacks.l2.weight], 'lr' : LR },
-      {'params' : [self.layer_stacks.l2.bias], 'lr' : LR },
-      {'params' : [self.layer_stacks.output.weight], 'lr' : LR / 10 },
-      {'params' : [self.layer_stacks.output.bias], 'lr' : LR / 10 },
+    return [
+      {'params' : get_parameters([self.input]), 'lr' : lr, 'gc_dim' : 0 },
+      {'params' : [self.layer_stacks.l1_fact.weight], 'lr' : lr },
+      {'params' : [self.layer_stacks.l1.weight], 'lr' : lr },
+      {'params' : [self.layer_stacks.l1.bias], 'lr' : lr },
+      {'params' : [self.layer_stacks.l2.weight], 'lr' : lr },
+      {'params' : [self.layer_stacks.l2.bias], 'lr' : lr },
+      {'params' : [self.layer_stacks.output.weight], 'lr' : lr / 10 },
+      {'params' : [self.layer_stacks.output.bias], 'lr' : lr / 10 },
     ]
+
+  def configure_optimizers(self):
+    train_params = self._training_parameters(1.5e-3)
     # increasing the eps leads to less saturated nets with a few dead neurons
     optimizer = ranger.Ranger(train_params, betas=(.9, 0.999), eps=1.0e-7, gc_loc=False, use_gc=False)
     # Drop learning rate after 75 epochs
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.987)
     return [optimizer], [scheduler]
+
+
+class QuickStarter(NNUE):
+  """A-256x2-1, with one shared transformer and a direct scalar head."""
+
+  def __init__(self, feature_set, lambda_=1.0, score_target=None, score_target_scale=None,
+               activation='screlu'):
+    pl.LightningModule.__init__(self)
+    if feature_set.name != 'A' or activation not in QUICK_ACTIVATIONS:
+      raise ValueError('A-256x2-1 requires feature set A and SCReLU or CReLU')
+    self.feature_set = feature_set
+    self.num_psqt_buckets = 0
+    self.num_ls_buckets = 1
+    self.activation = activation
+    self.input = DoubleFeatureTransformerSlice(feature_set.num_features, QUICK_WIDTH)
+    self.output = nn.Linear(2 * QUICK_WIDTH, 1)
+    self.lambda_ = lambda_
+    limit = 32767 / QUICK_OUTPUT_SCALE
+    self.weight_clipping = [
+      {'params': [self.output.weight], 'min_weight': -limit, 'max_weight': limit}
+    ]
+    self.save_hyperparameters({'activation': activation})
+    self.set_score_target_overrides(score_target, score_target_scale)
+
+  def set_feature_set(self, new_feature_set):
+    if new_feature_set.name != 'A':
+      raise ValueError('A-256x2-1 requires feature set A')
+    super().set_feature_set(new_feature_set)
+
+  def forward(self, us, them, white_indices, white_values, black_indices, black_values,
+              psqt_indices, layer_stack_indices):
+    white, black = self.input(white_indices, white_values, black_indices, black_values)
+    ordered = us * torch.cat([white, black], dim=1) + them * torch.cat([black, white], dim=1)
+    activated = ordered.clamp(0.0, 1.0)
+    return self.output(activated.square() if self.activation == 'screlu' else activated)
+
+  def _training_parameters(self, lr):
+    return [
+      {'params': get_parameters([self.input]), 'lr': lr, 'gc_dim': 0},
+      {'params': self.output.parameters(), 'lr': lr / 10},
+    ]
+
+
+def model_class(feature_set):
+  return QuickStarter if feature_set.name == 'A' else NNUE

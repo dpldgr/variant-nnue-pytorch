@@ -7,10 +7,10 @@ from feature_block import *
 import variant
 
 class Layout:
-  def __init__(self, config):
+  def __init__(self, config, king_relative=True):
     self.config = config
     self.NUM_SQ = config.SQUARES
-    self.NUM_KSQ = config.KING_SQUARES
+    self.NUM_KSQ = config.KING_SQUARES if king_relative else 1
     self.NUM_PT_REAL = config.PIECES - (self.NUM_KSQ != 1)
     self.NUM_PT_VIRTUAL = config.PIECES
     self.NUM_PLANES_REAL = self.NUM_SQ * self.NUM_PT_REAL + (self.NUM_PT_REAL - (self.NUM_KSQ != 1)) * config.POCKETS
@@ -112,5 +112,27 @@ class FactorizedFeatures(FeatureBlock):
 '''
 This is used by the features module for discovery of feature blocks.
 '''
+class AFeatures(FeatureBlock):
+  def __init__(self, config=None):
+    self.layout = Layout(config or variant.default_config(), king_relative=False)
+    super().__init__('A', 0xa2560201, OrderedDict([('A', self.layout.NUM_INPUTS)]))
+
+  def get_active_features(self, board):
+    layout = self.layout
+    def piece_features(perspective):
+      active = torch.zeros(layout.NUM_INPUTS)
+      for sq, piece in board.piece_map().items():
+        active[halfka_idx(perspective, 0, sq, piece.piece_type, piece.color, layout)] = 1.0
+      if layout.config.POCKETS and hasattr(board, 'pockets'):
+        for owner in (chess.WHITE, chess.BLACK):
+          for piece_type in range(1, layout.config.PIECE_TYPES + 1):
+            for slot in range(board.pockets[owner].count(piece_type)):
+              active[halfka_hand_idx(perspective, 0, slot, piece_type, owner, layout)] = 1.0
+      return active
+    return (piece_features(chess.WHITE), piece_features(chess.BLACK))
+
+  def get_initial_psqt_features(self):
+    return halfka_psqts(self.layout)
+
 def get_feature_block_clss():
-  return [Features, FactorizedFeatures]
+  return [Features, FactorizedFeatures, AFeatures]

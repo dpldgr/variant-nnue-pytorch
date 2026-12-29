@@ -306,3 +306,22 @@ Then, go to http://localhost:6006/
 The generic loader supports `.dtx` files exported by `mate-table`, using the
 file header to determine the fixed stride. Existing `.bin` encoding and
 `--record-bytes` behaviour are unchanged. See [DTX format and usage](docs/dtx-format.md).
+
+## Quick Starter
+
+Use `--features A` in `train.py` to train `A-256x2-1`. It uses two 256-channel
+perspectives with a shared transformer and one scalar head. Board features
+include both colours of every piece type. Hands use one active feature per
+copy in hand.
+
+The default activation is SCReLU. Pass `--activation crelu` to test CReLU.
+The checkpoint records the activation and the exporter preserves it. Export
+with the same variant JSON used for training:
+
+```sh
+python serialize.py checkpoint.ckpt borderlands-quick.nnue \
+    --features A --variant-config variant.json
+```
+
+Load the exported net with an engine built with Quick Starter support. Use
+the variant name as the filename prefix, as with the existing NNUE models.

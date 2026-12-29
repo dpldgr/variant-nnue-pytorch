@@ -112,7 +112,11 @@ def parse_args(argv=None):
                       help='Checkpoint interval in epochs (default: 1; 0 keeps only last.ckpt).')
   score_targets.add_argparse_args(parser)
   features.add_argparse_args(parser)
+  parser.add_argument('--activation', choices=M.QUICK_ACTIVATIONS,
+                      help='Activation for feature set A (default: SCReLU)')
   args = parser.parse_args(argv)
+  if args.activation and args.features != 'A':
+    parser.error('--activation requires --features A')
   if args.save_top_k < -1:
     parser.error('--save-top-k must be -1 or a nonnegative integer')
   if args.every_n_epochs < 0:
@@ -138,11 +142,20 @@ def main():
   feature_set = features.get_feature_set_from_name(args.features, features.config_from_args(args))
 
   if args.resume_from_model is None:
-    nnue = M.NNUE(feature_set=feature_set, lambda_=args.lambda_)
+    model_type = M.model_class(feature_set)
+    model_options = {}
+    if args.activation:
+      model_options['activation'] = args.activation
+    elif feature_set.name == 'A' and args.resume_from_checkpoint:
+      checkpoint = torch.load(args.resume_from_checkpoint, map_location='cpu', weights_only=False)
+      model_options['activation'] = checkpoint['hyper_parameters']['activation']
+    nnue = model_type(feature_set=feature_set, lambda_=args.lambda_, **model_options)
   else:
     # Load with weights_only=False to avoid safe_globals complexity
     # This is safe since we trust the checkpoint source
     nnue = torch.load(args.resume_from_model, weights_only=False)
+    if args.activation and nnue.activation != args.activation:
+      raise ValueError('Quick Starter model activation does not match --activation')
     nnue.set_feature_set(feature_set)
     nnue.lambda_ = args.lambda_
 

@@ -27,6 +27,12 @@ def ascii_hist(name, x, bins=6):
 VERSION = 0x7AF32F20
 DEFAULT_DESCRIPTION = "Network trained with the https://github.com/ianfab/variant-nnue-pytorch trainer."
 
+QUICK_HEAD_HASH = {'screlu': 0xa2561001, 'crelu': 0xa2561002}
+
+def transformer_hash(model):
+    width = M.QUICK_WIDTH if isinstance(model, M.QuickStarter) else M.L1
+    return model.feature_set.hash ^ (2 * width)
+
 class NNUEWriter():
   """
   All values are stored in little endian.
@@ -39,7 +45,14 @@ class NNUEWriter():
 
     fc_hash = self.fc_hash(model)
     self.write_header(model, fc_hash, description)
-    self.int32(model.feature_set.hash ^ (M.L1*2)) # Feature transformer hash
+    self.int32(transformer_hash(model))
+    if isinstance(model, M.QuickStarter):
+      self.write_quantized(model.input.bias, M.QUICK_INPUT_SCALE, '<i2')
+      self.write_quantized(model.input.weight, M.QUICK_INPUT_SCALE, '<i2')
+      self.int32(fc_hash)
+      self.write_quantized(model.output.bias, M.QUICK_OUTPUT_SCALE, '<i4')
+      self.write_quantized(model.output.weight, M.QUICK_OUTPUT_SCALE, '<i2')
+      return
     self.write_feature_transformer(model)
     for l1, l2, output in model.layer_stacks.get_coalesced_layer_stacks():
       self.int32(fc_hash) # FC layers hash
@@ -49,6 +62,8 @@ class NNUEWriter():
 
   @staticmethod
   def fc_hash(model):
+    if isinstance(model, M.QuickStarter):
+      return QUICK_HEAD_HASH[model.activation]
     # InputSlice hash
     prev_hash = 0xEC42E90D
     prev_hash ^= (M.L1 * 2)
@@ -68,10 +83,17 @@ class NNUEWriter():
 
   def write_header(self, model, fc_hash, description):
     self.int32(VERSION) # version
-    self.int32(fc_hash ^ model.feature_set.hash ^ (M.L1*2)) # halfkp network hash
+    self.int32(fc_hash ^ transformer_hash(model))
     encoded_description = description.encode('utf-8')
     self.int32(len(encoded_description)) # Network definition
     self.buf.extend(encoded_description)
+
+  def write_quantized(self, tensor, scale, dtype):
+    limits = numpy.iinfo(dtype)
+    quantized = tensor.detach().cpu().double().mul(scale).round()
+    if not torch.isfinite(quantized).all() or quantized.min() < limits.min or quantized.max() > limits.max:
+      raise ValueError('Quick Starter weights exceed the quantized range')
+    self.buf.extend(quantized.numpy().astype(dtype).tobytes())
 
   def write_feature_transformer(self, model):
     # int16 bias = round(x * 127)
@@ -133,6 +155,9 @@ class NNUEReader():
   def __init__(self, f, feature_set):
     self.f = f
     self.feature_set = feature_set
+    if feature_set.name == 'A':
+      self.read_quickstarter(feature_set)
+      return
     self.model = M.NNUE(feature_set)
     fc_hash = NNUEWriter.fc_hash(self.model)
 
@@ -153,6 +178,28 @@ class NNUEReader():
       self.model.layer_stacks.l2.bias.data[i*M.L3:(i+1)*M.L3] = l2.bias
       self.model.layer_stacks.output.weight.data[i:(i+1), :] = output.weight
       self.model.layer_stacks.output.bias.data[i:(i+1)] = output.bias
+
+  def read_quickstarter(self, feature_set):
+    self.read_int32(VERSION)
+    head = self.read_int32() ^ feature_set.hash ^ (2 * M.QUICK_WIDTH)
+    activation = next((name for name, value in QUICK_HEAD_HASH.items() if value == head), None)
+    if activation is None:
+      raise ValueError('Expected an A-256x2-1 network')
+    length = self.read_int32()
+    if len(self.f.read(length)) != length:
+      raise ValueError('Truncated NNUE description')
+    self.model = M.QuickStarter(feature_set, activation=activation)
+    self.read_int32(transformer_hash(self.model))
+    self.read_quantized(self.model.input.bias, '<i2', M.QUICK_INPUT_SCALE)
+    self.read_quantized(self.model.input.weight, '<i2', M.QUICK_INPUT_SCALE)
+    self.read_int32(head)
+    self.read_quantized(self.model.output.bias, '<i4', M.QUICK_OUTPUT_SCALE)
+    self.read_quantized(self.model.output.weight, '<i2', M.QUICK_OUTPUT_SCALE)
+    if self.f.read(1):
+      raise ValueError('Unexpected bytes after Quick Starter parameters')
+
+  def read_quantized(self, parameter, dtype, scale):
+    parameter.data = self.tensor(dtype, parameter.shape).divide(scale)
 
   def read_header(self, feature_set, fc_hash):
     self.read_int32(VERSION) # version
@@ -216,7 +263,7 @@ def main():
   print('Converting %s to %s' % (args.source, args.target))
 
   if args.source.endswith('.ckpt'):
-    nnue = M.NNUE.load_from_checkpoint(args.source, feature_set=feature_set)
+    nnue = M.model_class(feature_set).load_from_checkpoint(args.source, feature_set=feature_set)
     nnue.eval()
   elif args.source.endswith('.pt'):
     # Load with weights_only=False to avoid safe_globals complexity

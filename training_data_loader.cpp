@@ -32,7 +32,7 @@ using namespace bin;
 using namespace chess;
 
 // Compile-time feature-family selection, runtime variant configuration.
-enum class Family { KP, KPF, KA, KAF, V2, V2F };
+enum class Family { KP, KPF, KA, KAF, V2, V2F, A };
 template <Family F> struct RuntimeFeatures {
     training_data::VariantPtr config;
     int INPUTS, MAX_ACTIVE_FEATURES;
@@ -41,13 +41,15 @@ template <Family F> struct RuntimeFeatures {
     explicit RuntimeFeatures(training_data::VariantPtr cfg) : config(std::move(cfg)) {
         const auto &c = *config;
         constexpr bool kp = F == Family::KP || F == Family::KPF;
+        constexpr bool unanchored = F == Family::A;
         constexpr bool v2 = F == Family::V2 || F == Family::V2F;
+        constexpr bool pockets = v2 || unanchored;
         constexpr bool factor = F == Family::KPF || F == Family::KAF || F == Family::V2F;
         pt_real = 2 * c.PIECE_TYPES - (kp ? 2u : (v2 && c.KING_SQUARES > 1 ? 1u : 0u));
         std::uint64_t plane =
             std::uint64_t(c.squares) * pt_real +
-            (v2 ? std::uint64_t(c.hand_capacity) * (pt_real - unsigned(c.KING_SQUARES > 1)) : 1);
-        std::uint64_t base = plane * (v2 ? c.KING_SQUARES : c.squares);
+            (pockets ? std::uint64_t(c.hand_capacity) * (pt_real - unsigned(v2 && c.KING_SQUARES > 1)) : 1);
+        std::uint64_t base = plane * (unanchored ? 1u : (v2 ? c.KING_SQUARES : c.squares));
         std::uint64_t extra = kp ? std::uint64_t(c.squares) * (pt_real + 1)
                                  : std::uint64_t(c.squares) * 2 * c.PIECE_TYPES +
                                        (v2 ? std::uint64_t(c.hand_capacity) *
@@ -72,21 +74,24 @@ template <Family F> struct RuntimeFeatures {
         constexpr bool kp = F == Family::KP || F == Family::KPF;
         constexpr bool v2 = F == Family::V2 || F == Family::V2F;
         const auto &orientation = pov ? (kp ? c.rotate : c.flip) : c.identity;
-        unsigned king = orientation[pos.kingSquare(color)];
-        unsigned mapped = c.king_map[king];
-        if (mapped >= c.KING_SQUARES)
-            throw std::runtime_error("King outside configured reference-square mapping");
-        unsigned anchor = mapped * planes;
+        unsigned king = 0, anchor = 0;
+        if constexpr (F != Family::A) {
+            king = orientation[pos.kingSquare(color)];
+            unsigned mapped = c.king_map[king];
+            if (mapped >= c.KING_SQUARES)
+                throw std::runtime_error("King outside configured reference-square mapping");
+            anchor = mapped * planes;
+        }
         int j = 0;
         for (unsigned sq = 0; sq < c.squares; ++sq) {
             auto p = pos.board[sq];
             if (p == chess::NoPiece || (kp && chess::type_of(p) == c.king_type))
                 continue;
             unsigned plane = offsets[unsigned(p) ^ pov];
-            ids[j] = int((v2 ? 0u : 1u) + orientation[sq] + plane + anchor);
+            ids[j] = int((v2 || F == Family::A ? 0u : 1u) + orientation[sq] + plane + anchor);
             values[j++] = 1.0f;
         }
-        if constexpr (v2) {
+        if constexpr (v2 || F == Family::A) {
             for (unsigned type = 0; type < c.king_type; ++type)
                 for (unsigned owner = 0; owner < 2; ++owner) {
                     unsigned pc = 2 * type + owner;
@@ -633,6 +638,9 @@ static Stream<SparseBatch> *create_stream_impl(ConfigHandle *h, const char *feat
         if (name == "HalfKAv2^")
             return make_stream<Family::V2F>(*h, concurrency, filename, batch_size, cyclic, filtered, skipping,
                                             seed, epoch, bytes, shuffle, block_size, buffer_blocks);
+        if (name == "A")
+            return make_stream<Family::A>(*h, concurrency, filename, batch_size, cyclic, filtered, skipping,
+                                          seed, epoch, bytes, shuffle, block_size, buffer_blocks);
         throw std::invalid_argument("Unknown feature_set: " + std::string(name));
     } catch (const std::exception &e) {
         prp_last_error = e.what();
