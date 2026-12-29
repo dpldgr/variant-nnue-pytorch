@@ -101,9 +101,12 @@ def parse_args(argv=None):
   parser.add_argument("--resume-from-model", dest='resume_from_model', help="Initializes training using the weights from the given .pt model")
   parser.add_argument("--binz-verify-checksum", action="store_true",
                       help="Validate BINZ Zstd checksums while training")
-  parser.add_argument("--replay-library", help="Path to the matching Fairy-Stockfish replay library")
-  parser.add_argument("--replay-variant", help="Fairy-Stockfish variant name for replay")
-  parser.add_argument("--replay-config", help="Fairy-Stockfish variant INI for replay")
+  parser.add_argument("--replay-library", "--ckpt-delta-library",
+                      help="Path to the matching Fairy-Stockfish replay library")
+  parser.add_argument("--replay-variant", "--ckpt-delta-variant",
+                      help="Fairy-Stockfish variant name for replay")
+  parser.add_argument("--replay-config", "--ckpt-delta-config",
+                      help="Fairy-Stockfish variant INI for replay")
   parser.add_argument("--epoch-size", type=int, default=None, dest='epoch_size', help="Positions per sequential epoch (default: 20000000). If specified for PRP, must equal the dataset record count.")
   parser.add_argument("--validation-size", type=int, default=1000000, dest='validation_size', help="Number of positions per validation step.")
   parser.add_argument('--save-top-k', type=int, default=10,
