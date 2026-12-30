@@ -117,9 +117,13 @@ def parse_args(argv=None):
   features.add_argparse_args(parser)
   parser.add_argument('--activation', choices=M.QUICK_ACTIVATIONS,
                       help='Activation for feature set A (default: SCReLU)')
+  parser.add_argument('--quick-heads', type=int, choices=(1, 8),
+                      help='Output heads for feature set A (default: 8 for new training, inherited on resume)')
   args = parser.parse_args(argv)
   if args.activation and args.features != 'A':
     parser.error('--activation requires --features A')
+  if args.quick_heads is not None and args.features != 'A':
+    parser.error('--quick-heads requires --features A')
   if args.save_top_k < -1:
     parser.error('--save-top-k must be -1 or a nonnegative integer')
   if args.every_n_epochs < 0:
@@ -147,11 +151,19 @@ def main():
   if args.resume_from_model is None:
     model_type = M.model_class(feature_set)
     model_options = {}
-    if args.activation:
-      model_options['activation'] = args.activation
-    elif feature_set.name == 'A' and args.resume_from_checkpoint:
-      checkpoint = torch.load(args.resume_from_checkpoint, map_location='cpu', weights_only=False)
-      model_options['activation'] = checkpoint['hyper_parameters']['activation']
+    if feature_set.name == 'A':
+      num_heads = args.quick_heads or 8
+      activation = args.activation or 'screlu'
+      if args.resume_from_checkpoint:
+        checkpoint = torch.load(args.resume_from_checkpoint, map_location='cpu', weights_only=False)
+        settings = checkpoint.get('hyper_parameters', {})
+        num_heads = settings.get('num_heads', 1)
+        activation = settings.get('activation', 'screlu')
+        if args.quick_heads is not None and args.quick_heads != num_heads:
+          raise ValueError('Quick Starter checkpoint head count does not match --quick-heads')
+        if args.activation is not None and args.activation != activation:
+          raise ValueError('Quick Starter checkpoint activation does not match --activation')
+      model_options.update(num_heads=num_heads, activation=activation)
     nnue = model_type(feature_set=feature_set, lambda_=args.lambda_, **model_options)
   else:
     # Load with weights_only=False to avoid safe_globals complexity
@@ -159,6 +171,8 @@ def main():
     nnue = torch.load(args.resume_from_model, weights_only=False)
     if args.activation and nnue.activation != args.activation:
       raise ValueError('Quick Starter model activation does not match --activation')
+    if args.quick_heads is not None and nnue.num_ls_buckets != args.quick_heads:
+      raise ValueError('Quick Starter model head count does not match --quick-heads')
     nnue.set_feature_set(feature_set)
     nnue.lambda_ = args.lambda_
 
@@ -168,6 +182,8 @@ def main():
   print("Num real features: {}".format(feature_set.num_real_features))
   print("Num virtual features: {}".format(feature_set.num_virtual_features))
   print("Num features: {}".format(feature_set.num_features))
+  if isinstance(nnue, M.QuickStarter):
+    print(f"Quick Starter output heads: {nnue.num_ls_buckets}")
 
   print("Training with {} validating with {}".format(args.train, args.val))
 

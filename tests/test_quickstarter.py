@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -39,18 +40,32 @@ class QuickStarterTest(unittest.TestCase):
                 finally:
                     provider.close()
 
-    def test_export_and_reload_both_activations(self):
+    def test_export_and_reload_both_head_counts_and_activations(self):
         feature_set = features.get_feature_set_from_name('A')
-        for activation in model.QUICK_ACTIVATIONS:
-            with self.subTest(activation=activation), tempfile.TemporaryFile() as stream:
-                original = model.QuickStarter(feature_set, activation=activation)
-                stream.write(serialize.NNUEWriter(original).buf)
-                stream.seek(0)
-                restored = serialize.NNUEReader(stream, feature_set).model
-                self.assertEqual(restored.activation, original.activation)
-                for name, scale in (('input', model.QUICK_INPUT_SCALE),
-                                    ('output', model.QUICK_OUTPUT_SCALE)):
-                    for key in ('weight', 'bias'):
-                        expected = getattr(getattr(original, name), key).detach()
-                        actual = getattr(getattr(restored, name), key).detach()
-                        torch.testing.assert_close(actual, expected, rtol=0, atol=0.51 / scale)
+        for num_heads in (1, 8):
+            for activation in model.QUICK_ACTIVATIONS:
+                with self.subTest(num_heads=num_heads, activation=activation), tempfile.TemporaryFile() as stream:
+                    original = model.QuickStarter(feature_set, activation=activation, num_heads=num_heads)
+                    stream.write(serialize.NNUEWriter(original).buf)
+                    stream.seek(0)
+                    restored = serialize.NNUEReader(stream, feature_set).model
+                    self.assertEqual(restored.activation, activation)
+                    self.assertEqual(restored.num_ls_buckets, num_heads)
+                    for name, scale in (('input', model.QUICK_INPUT_SCALE),
+                                        ('output', model.QUICK_OUTPUT_SCALE)):
+                        for key in ('weight', 'bias'):
+                            expected = getattr(getattr(original, name), key).detach()
+                            actual = getattr(getattr(restored, name), key).detach()
+                            torch.testing.assert_close(actual, expected, rtol=0, atol=0.51 / scale)
+
+    def test_eight_head_forward_selects_the_loader_bucket(self):
+        feature_set = features.get_feature_set_from_name('A')
+        net = model.QuickStarter(feature_set, num_heads=8)
+        with torch.no_grad():
+            net.output.bias.copy_(torch.arange(8))
+        indices = torch.tensor([7, 0, 5, 1, 6, 4, 3, 2, 11])
+        zeros = torch.zeros(len(indices), model.QUICK_WIDTH)
+        us = torch.ones(len(indices), 1)
+        with patch.object(net.input, 'forward', return_value=(zeros, zeros)):
+            scores = net(us, 1 - us, None, None, None, None, None, indices)
+        torch.testing.assert_close(scores.flatten(), indices.clamp(max=7).float())

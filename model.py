@@ -379,25 +379,27 @@ class NNUE(pl.LightningModule):
 
 
 class QuickStarter(NNUE):
-  """A-256x2-1, with one shared transformer and a direct scalar head."""
+  """A-256x2-1, with one shared transformer and one or eight direct heads."""
 
   def __init__(self, feature_set, lambda_=1.0, score_target=None, score_target_scale=None,
-               activation='screlu'):
+               activation='screlu', num_heads=1):
     pl.LightningModule.__init__(self)
     if feature_set.name != 'A' or activation not in QUICK_ACTIVATIONS:
       raise ValueError('A-256x2-1 requires feature set A and SCReLU or CReLU')
+    if num_heads not in (1, 8):
+      raise ValueError('Quick Starter supports one or eight output heads')
     self.feature_set = feature_set
     self.num_psqt_buckets = 0
-    self.num_ls_buckets = 1
+    self.num_ls_buckets = num_heads
     self.activation = activation
     self.input = DoubleFeatureTransformerSlice(feature_set.num_features, QUICK_WIDTH)
-    self.output = nn.Linear(2 * QUICK_WIDTH, 1)
+    self.output = nn.Linear(2 * QUICK_WIDTH, num_heads)
     self.lambda_ = lambda_
     limit = 32767 / QUICK_OUTPUT_SCALE
     self.weight_clipping = [
       {'params': [self.output.weight], 'min_weight': -limit, 'max_weight': limit}
     ]
-    self.save_hyperparameters({'activation': activation})
+    self.save_hyperparameters({'activation': activation, 'num_heads': num_heads})
     self.set_score_target_overrides(score_target, score_target_scale)
 
   def set_feature_set(self, new_feature_set):
@@ -410,7 +412,12 @@ class QuickStarter(NNUE):
     white, black = self.input(white_indices, white_values, black_indices, black_values)
     ordered = us * torch.cat([white, black], dim=1) + them * torch.cat([black, white], dim=1)
     activated = ordered.clamp(0.0, 1.0)
-    return self.output(activated.square() if self.activation == 'screlu' else activated)
+    scores = self.output(activated.square() if self.activation == 'screlu' else activated)
+    if self.num_ls_buckets == 1:
+      return scores
+    # The loader already supplies (on-board pieces - 1) * 8 / PIECE_COUNT.
+    bucket = layer_stack_indices.clamp(0, self.num_ls_buckets - 1)
+    return scores.gather(1, bucket.unsqueeze(1))
 
   def _training_parameters(self, lr):
     return [

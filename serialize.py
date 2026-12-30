@@ -27,7 +27,12 @@ def ascii_hist(name, x, bins=6):
 VERSION = 0x7AF32F20
 DEFAULT_DESCRIPTION = "Network trained with the https://github.com/ianfab/variant-nnue-pytorch trainer."
 
-QUICK_HEAD_HASH = {'screlu': 0xa2561001, 'crelu': 0xa2561002}
+QUICK_HEAD_HASH = {
+    (1, 'screlu'): 0xa2561001,
+    (1, 'crelu'): 0xa2561002,
+    (8, 'screlu'): 0xa2568001,
+    (8, 'crelu'): 0xa2568002,
+}
 
 def transformer_hash(model):
     width = M.QUICK_WIDTH if isinstance(model, M.QuickStarter) else M.L1
@@ -50,8 +55,9 @@ class NNUEWriter():
       self.write_quantized(model.input.bias, M.QUICK_INPUT_SCALE, '<i2')
       self.write_quantized(model.input.weight, M.QUICK_INPUT_SCALE, '<i2')
       self.int32(fc_hash)
-      self.write_quantized(model.output.bias, M.QUICK_OUTPUT_SCALE, '<i4')
-      self.write_quantized(model.output.weight, M.QUICK_OUTPUT_SCALE, '<i2')
+      for bias, weights in zip(model.output.bias, model.output.weight):
+        self.write_quantized(bias, M.QUICK_OUTPUT_SCALE, '<i4')
+        self.write_quantized(weights, M.QUICK_OUTPUT_SCALE, '<i2')
       return
     self.write_feature_transformer(model)
     for l1, l2, output in model.layer_stacks.get_coalesced_layer_stacks():
@@ -63,7 +69,7 @@ class NNUEWriter():
   @staticmethod
   def fc_hash(model):
     if isinstance(model, M.QuickStarter):
-      return QUICK_HEAD_HASH[model.activation]
+      return QUICK_HEAD_HASH[model.num_ls_buckets, model.activation]
     # InputSlice hash
     prev_hash = 0xEC42E90D
     prev_hash ^= (M.L1 * 2)
@@ -182,24 +188,26 @@ class NNUEReader():
   def read_quickstarter(self, feature_set):
     self.read_int32(VERSION)
     head = self.read_int32() ^ feature_set.hash ^ (2 * M.QUICK_WIDTH)
-    activation = next((name for name, value in QUICK_HEAD_HASH.items() if value == head), None)
-    if activation is None:
+    head_config = next((config for config, value in QUICK_HEAD_HASH.items() if value == head), None)
+    if head_config is None:
       raise ValueError('Expected an A-256x2-1 network')
+    num_heads, activation = head_config
     length = self.read_int32()
     if len(self.f.read(length)) != length:
       raise ValueError('Truncated NNUE description')
-    self.model = M.QuickStarter(feature_set, activation=activation)
+    self.model = M.QuickStarter(feature_set, activation=activation, num_heads=num_heads)
     self.read_int32(transformer_hash(self.model))
     self.read_quantized(self.model.input.bias, '<i2', M.QUICK_INPUT_SCALE)
     self.read_quantized(self.model.input.weight, '<i2', M.QUICK_INPUT_SCALE)
     self.read_int32(head)
-    self.read_quantized(self.model.output.bias, '<i4', M.QUICK_OUTPUT_SCALE)
-    self.read_quantized(self.model.output.weight, '<i2', M.QUICK_OUTPUT_SCALE)
+    for bucket in range(num_heads):
+      self.read_quantized(self.model.output.bias[bucket:bucket+1], '<i4', M.QUICK_OUTPUT_SCALE)
+      self.read_quantized(self.model.output.weight[bucket], '<i2', M.QUICK_OUTPUT_SCALE)
     if self.f.read(1):
       raise ValueError('Unexpected bytes after Quick Starter parameters')
 
   def read_quantized(self, parameter, dtype, scale):
-    parameter.data = self.tensor(dtype, parameter.shape).divide(scale)
+    parameter.data.copy_(self.tensor(dtype, parameter.shape).divide(scale))
 
   def read_header(self, feature_set, fc_hash):
     self.read_int32(VERSION) # version

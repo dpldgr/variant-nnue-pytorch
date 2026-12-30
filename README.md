@@ -309,13 +309,17 @@ file header to determine the fixed stride. Existing `.bin` encoding and
 
 ## Quick Starter
 
-Use `--features A` in `train.py` to train `A-256x2-1`. It uses two 256-channel
-perspectives with a shared transformer and one scalar head. Board features
-include both colours of every piece type. Hands use one active feature per
-copy in hand.
+Use `--features A` to train Quick Starter. It uses two 256-channel perspectives
+with a shared transformer and eight direct output heads by default on this
+branch. The standard FSF on-board piece-count selector picks the head. Use
+`--quick-heads 1` in `train.py` to train the original single-head network.
+Board features include both colours of every piece type. Hands use one active
+feature per copy in hand.
 
 The default activation is SCReLU. Pass `--activation crelu` to test CReLU.
-The checkpoint records the activation and the exporter preserves it. Export
+The checkpoint records the activation and head count, and the exporter
+preserves both. Existing Quick Starter checkpoints without a head count are
+treated as single-head models. Export
 with the same variant JSON used for training:
 
 ```sh
@@ -323,5 +327,5 @@ python serialize.py checkpoint.ckpt borderlands-quick.nnue \
     --features A --variant-config variant.json
 ```
 
-Load the exported net with an engine built with Quick Starter support. Use
-the variant name as the filename prefix, as with the existing NNUE models.
+Load eight-head models with an engine built from `rtbbdg_nnue_a_8h`. Use the
+variant name as the filename prefix, as with the existing NNUE models.
