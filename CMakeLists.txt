@@ -51,6 +51,12 @@ if(MINGW)
   target_link_options(binz-validate PRIVATE -municode)
 endif()
 
+add_executable(binz-compare EXCLUDE_FROM_ALL tools/binz-compare.cpp)
+target_link_libraries(binz-compare PRIVATE ${loader_zstd} ${CMAKE_DL_LIBS})
+if(MINGW)
+  target_link_options(binz-compare PRIVATE -municode)
+endif()
+
 add_executable(dtx-to-bin EXCLUDE_FROM_ALL tools/dtx_to_bin.cpp)
 if(MINGW)
   target_link_options(dtx-to-bin PRIVATE -municode)

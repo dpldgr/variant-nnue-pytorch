@@ -87,3 +87,38 @@ piece symbols. An auxiliary field stores a pocket piece ID on a drop
 or a gate or wall square on other moves. The stream pads its final
 byte with zero bits. The exclusion bitmap, game-start bitmap, retained
 scores, outcomes, and optional FEN checkpoint follow in that order.
+
+## Compare PackedSfen with checkpoint-delta decompression
+
+In Fairy-Stockfish, run `generate_training_data` with `data_format dual`.
+This produces `NAME.bin` and `NAME.binz` in the same run from the same
+retained positions. The extra search settings are the same as for regular
+datagen. Leave `save_every` at its default for one output pair and use a
+fresh `output_file_name`. Dual mode requires a single-board variant, startpos,
+and pieces and positions that fit the build's PackedSfen record size.
+
+For example, after loading the variant and selecting `metal-chess-ext`:
+
+```text
+generate_training_data depth 2 count 32768 seed 42 data_format dual output_file_name metal-dual block-size 4096 zstd-level 1
+```
+
+Build the comparison tool with `cmake --build build --target binz-compare`.
+Pass the fields from the variant JSON in the order shown by the tool's usage,
+followed by the matching FSF decompressor library, variant name, and INI:
+
+```text
+binz-compare metal-dual.bin metal-dual.binz 72 8 8 6 32 1 0 fsf-12x10-p64.dll metal-chess-ext metal-chess.ini
+```
+
+Use `72` for an engine built with `largedata=no` and `136` with
+`largedata=yes`. For a paired training run, use the 72-byte build where
+PackedSfen fits. The trainer's raw `.bin` input uses the compact record
+decoder at width 136. To train from the 136-byte PackedSfen output, first
+wrap it using `binz-convert --record-bytes 136`.
+
+The utility checks every record in order. It compares the decoded pieces,
+hands, king squares, side to move, ply, score, and outcome. The first differing
+record identifies the field and the BINZ block. The PackedSfen PV move and
+the moves stored for decompression serve different purposes and are excluded
+from the comparison.
