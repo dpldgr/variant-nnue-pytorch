@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training positions · Piece heatmap</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 16px/1.55 system-ui, sans-serif;
+    color: #edf3f1;
+    background: #12201e;
+    --muted: #b7c8c2;
+  }
+  body { margin: 0; }
+  main { max-width: 820px; padding: clamp(1rem, 5vw, 3.5rem); margin: auto; }
+  h1 { font-size: clamp(1.8rem, 5vw, 3rem); letter-spacing: -.04em; line-height: 1.04; margin: 0 0 .4em; }
+  p { margin: .5rem 0 1rem; }
+  #corpus { color: var(--muted); overflow-wrap: anywhere; }
+  .controls { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); margin: 1.4rem 0; }
+  label { display: flex; flex-direction: column; gap: .25rem; font-size: .88rem; color: var(--muted); }
+  select {
+    font: inherit; color: #edf3f1; background: #1b2e29; border: 1px solid #4b6459;
+    border-radius: .4rem; padding: .55rem .65rem; min-width: 0;
+  }
+  #summary { font-weight: 650; }
+  .board-window { max-width: 100%; overflow: auto; }
+  #board { display: grid; gap: 2px; min-width: var(--board-min); }
+  .axis { display: grid; place-items: center; color: var(--muted); font-size: .78rem; }
+  .cell {
+    aspect-ratio: 1; display: grid; place-items: center; min-width: 0;
+    font: 600 clamp(.62rem, 2vw, .95rem)/1 monospace; font-variant-numeric: tabular-nums;
+    color: #f8faf8; background: #20342f; border-radius: 2px;
+  }
+  .cell:focus { outline: 2px solid white; outline-offset: -2px; }
+  .legend {
+    display: grid; grid-template-columns: auto minmax(3rem, 12rem) auto; align-items: center;
+    justify-content: start; gap: .6rem; color: var(--muted); font-size: .85rem; margin: 1rem 0 .5rem;
+  }
+  .scale { height: .65em; border-radius: 1em; background: linear-gradient(90deg, #20342f, #53d8a2); }
+  .note { color: var(--muted); font-size: .9rem; max-width: 65ch; }
+  #detail { min-height: 1.55em; font-family: monospace; }
+</style>
+<main>
+  <h1>Piece heatmap</h1>
+  <p id="corpus"></p>
+  <div class="controls">
+    <label>Piece type<select id="piece"></select></label>
+    <label>Colour<select id="colour">
+      <option value="both">Both colours</option><option value="0">White</option><option value="1">Black</option>
+    </select></label>
+    <label>Minimum pieces on board<select id="minimum"></select></label>
+    <label>Maximum pieces on board<select id="maximum"></select></label>
+  </div>
+  <p id="summary" aria-live="polite"></p>
+  <div class="board-window">
+    <div id="board" role="group" aria-label="Square occupancy heatmap"></div>
+  </div>
+  <div class="legend"><span>0%</span><span class="scale"></span><span id="peak"></span></div>
+  <p id="detail" aria-live="polite"></p>
+  <p class="note">A square shows the percentage of selected positions occupied by the chosen piece and colour.
+    The scale runs to the busiest square in the current view. Piece counts include pieces on the board.
+    Each retained record is counted once, matching a complete PRP epoch with skipping disabled.</p>
+</main>
+<script id="dataset" type="application/json"><!--DATA--></script>
+<script>
+  "use strict";
+  const data = JSON.parse(document.getElementById("dataset").textContent);
+  const $ = id => document.getElementById(id);
+  const {files, ranks, groups} = data;
+  const format = new Intl.NumberFormat();
+  const percent = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+  const counts = groups.map(group => group[0]);
+  const cells = [];
+  const board = $("board");
+  const filters = ["piece", "colour", "minimum", "maximum"].map($);
+
+  function fileName(file) {
+    let label = "";
+    for (let value = file + 1; value > 0; value = Math.floor((value - 1) / 26))
+      label = String.fromCharCode(97 + (value - 1) % 26) + label;
+    return label;
+  }
+
+  function label(text, className) {
+    const tile = document.createElement("span");
+    tile.textContent = text;
+    tile.className = className;
+    board.append(tile);
+    return tile;
+  }
+
+  function buildBoard() {
+    board.style.gridTemplateColumns = `1.8rem repeat(${files}, minmax(0, 1fr))`;
+    board.style.setProperty("--board-min", `${1.8 + files * 1.55}rem`);
+    for (let rank = ranks - 1; rank >= 0; rank--) {
+      label(rank + 1, "axis");
+      for (let file = 0; file < files; file++) {
+        const cell = label("", "cell");
+        cell.tabIndex = 0;
+        cell.dataset.square = fileName(file) + (rank + 1);
+        cell.addEventListener("pointerenter", () => $("detail").textContent = cell.title);
+        cell.addEventListener("focus", () => $("detail").textContent = cell.title);
+        cells[rank * files + file] = cell;
+      }
+    }
+    label("", "axis");
+    for (let file = 0; file < files; file++)
+      label(fileName(file), "axis");
+  }
+
+  function update(changed) {
+    if (Number($("minimum").value) > Number($("maximum").value)) {
+      if (changed === $("maximum")) $("minimum").value = $("maximum").value;
+      else $("maximum").value = $("minimum").value;
+    }
+    const min = Number($("minimum").value);
+    const max = Number($("maximum").value);
+    const type = Number($("piece").value);
+    const colour = $("colour").value;
+    const occupancy = Array(files * ranks).fill(0);
+    let positions = 0;
+    for (const [pieceCount, count, pieces] of groups) {
+      if (pieceCount < min || pieceCount > max) continue;
+      positions += count;
+      for (const [piece, ...squares] of pieces) {
+        if (Math.floor(piece / 2) !== type || (colour !== "both" && piece % 2 !== Number(colour))) continue;
+        for (let i = 0; i < squares.length; i += 2)
+          occupancy[squares[i]] += squares[i + 1];
+      }
+    }
+    const peak = Math.max(...occupancy);
+    const rate = count => {
+      const value = positions ? 100 * count / positions : 0;
+      return value > 0 && value < 0.01 ? "<0.01%" : percent.format(value) + "%";
+    };
+    $("summary").textContent = `${format.format(positions)} of ${format.format(data.positions)} positions`;
+    $("peak").textContent = rate(peak);
+    for (const [square, count] of occupancy.entries()) {
+      const cell = cells[square];
+      const level = peak ? count / peak : 0;
+      cell.style.background = `color-mix(in srgb, #53d8a2 ${level * 100}%, #20342f)`;
+      cell.style.color = level > 0.53 ? "#12201e" : "#f8faf8";
+      cell.textContent = count ? rate(count) : "·";
+      cell.title = `${cell.dataset.square} · ${format.format(count)} of ${format.format(positions)} positions (${rate(count)})`;
+      cell.setAttribute("aria-label", cell.title);
+    }
+    $("detail").textContent = peak ? "Focus or hover a square for its count." : "No matching pieces in this selection.";
+  }
+
+  $("corpus").textContent = `${data.corpus} · ${files} × ${ranks}`;
+  for (const [i, piece] of data.pieces.entries()) $("piece").add(new Option(piece, i));
+  for (const count of counts)
+    for (const id of ["minimum", "maximum"]) $(id).add(new Option(count, count));
+  $("maximum").value = counts[counts.length - 1];
+  buildBoard();
+  for (const control of filters) control.addEventListener("change", () => update(control));
+  update();
+</script>

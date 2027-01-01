@@ -45,6 +45,12 @@ if(MINGW)
   target_link_options(binz-convert PRIVATE -municode)
 endif()
 
+add_executable(piece-heatmap-count EXCLUDE_FROM_ALL tools/piece-heatmap-count.cpp)
+target_link_libraries(piece-heatmap-count PRIVATE ${loader_zstd} ${CMAKE_DL_LIBS})
+if(MINGW)
+  target_link_options(piece-heatmap-count PRIVATE -municode)
+endif()
+
 add_executable(binz-validate EXCLUDE_FROM_ALL tools/binz_validate.cpp)
 target_link_libraries(binz-validate PRIVATE ${loader_zstd} ${CMAKE_DL_LIBS})
 if(MINGW)

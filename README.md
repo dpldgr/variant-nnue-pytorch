@@ -329,3 +329,28 @@ python serialize.py checkpoint.ckpt borderlands-quick.nnue \
 
 Load eight-head models with an engine built from `rtbbdg_nnue_a_8h`. Use the
 variant name as the filename prefix, as with the existing NNUE models.
+
+## Training-position heatmap
+
+`piece_heatmap.py` writes a self-contained HTML report with filters for piece type,
+colour and on-board piece count. Each retained record contributes once, the same
+positions used in a full PRP epoch with smart and random skipping disabled. Each
+square shows the fraction of the selected positions occupied by that piece and
+colour. Pockets are excluded from the piece-count filter.
+
+Build the `piece-heatmap-count` target and pass the same variant JSON used for
+training.
+
+```sh
+cmake -S . -B build
+cmake --build build --target piece-heatmap-count --config Release
+python piece_heatmap.py corpus.binz --variant-config variant.json --output heatmap.html
+```
+
+For checkpoint-delta BINZ, also pass the same `--ckpt-delta-library`,
+`--ckpt-delta-variant`, and optional `--ckpt-delta-config` used for training.
+Raw `.bin` files use the trainer's record layout and `--record-bytes` (default
+72). Add `--raw-packedsfen --record-bytes 136` for 136-byte raw PackedSfen
+output. Use `--collector` if the native executable is in a different directory.
+Variant JSON provides numeric piece IDs. Supply `--piece-names` as a
+comma-separated list in trainer piece-type order to label them.
