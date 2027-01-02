@@ -69,3 +69,18 @@ class QuickStarterTest(unittest.TestCase):
         with patch.object(net.input, 'forward', return_value=(zeros, zeros)):
             scores = net(us, 1 - us, None, None, None, None, None, indices)
         torch.testing.assert_close(scores.flatten(), indices.clamp(max=7).float())
+
+    def test_dual_activation_uses_both_weight_groups(self):
+        feature_set = features.get_feature_set_from_name('A')
+        net = model.QuickStarter(feature_set, activation='dual')
+        with torch.no_grad():
+            net.output.weight.zero_()
+            net.output.bias.zero_()
+            net.output.weight[0, 0] = 2
+            net.output.weight[0, 2 * model.QUICK_WIDTH] = 3
+        white = torch.full((1, model.QUICK_WIDTH), 0.25)
+        black = torch.zeros_like(white)
+        us = torch.ones(1, 1)
+        with patch.object(net.input, 'forward', return_value=(white, black)):
+            scores = net(us, 1 - us, None, None, None, None, None, None)
+        torch.testing.assert_close(scores, torch.tensor([[0.875]]))

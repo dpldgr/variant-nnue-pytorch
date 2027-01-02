@@ -30,8 +30,10 @@ DEFAULT_DESCRIPTION = "Network trained with the https://github.com/ianfab/varian
 QUICK_HEAD_HASH = {
     (1, 'screlu'): 0xa2561001,
     (1, 'crelu'): 0xa2561002,
+    (1, 'dual'): 0xa2561003,
     (8, 'screlu'): 0xa2568001,
     (8, 'crelu'): 0xa2568002,
+    (8, 'dual'): 0xa2568003,
 }
 
 def transformer_hash(model):

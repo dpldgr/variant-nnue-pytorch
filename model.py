@@ -13,7 +13,7 @@ L2 = 16
 L3 = 32
 
 QUICK_WIDTH = 256
-QUICK_ACTIVATIONS = ('screlu', 'crelu')
+QUICK_ACTIVATIONS = ('screlu', 'crelu', 'dual')
 QUICK_INPUT_SCALE = 127
 QUICK_OUTPUT_SCALE = 9600
 
@@ -385,7 +385,7 @@ class QuickStarter(NNUE):
                activation='screlu', num_heads=1):
     pl.LightningModule.__init__(self)
     if feature_set.name != 'A' or activation not in QUICK_ACTIVATIONS:
-      raise ValueError('A-256x2-1 requires feature set A and SCReLU or CReLU')
+      raise ValueError('A-256x2-1 requires feature set A and SCReLU, CReLU, or dual activation')
     if num_heads not in (1, 8):
       raise ValueError('Quick Starter supports one or eight output heads')
     self.feature_set = feature_set
@@ -393,7 +393,8 @@ class QuickStarter(NNUE):
     self.num_ls_buckets = num_heads
     self.activation = activation
     self.input = DoubleFeatureTransformerSlice(feature_set.num_features, QUICK_WIDTH)
-    self.output = nn.Linear(2 * QUICK_WIDTH, num_heads)
+    output_inputs = 2 * QUICK_WIDTH * (2 if activation == 'dual' else 1)
+    self.output = nn.Linear(output_inputs, num_heads)
     self.lambda_ = lambda_
     limit = 32767 / QUICK_OUTPUT_SCALE
     self.weight_clipping = [
@@ -412,7 +413,11 @@ class QuickStarter(NNUE):
     white, black = self.input(white_indices, white_values, black_indices, black_values)
     ordered = us * torch.cat([white, black], dim=1) + them * torch.cat([black, white], dim=1)
     activated = ordered.clamp(0.0, 1.0)
-    scores = self.output(activated.square() if self.activation == 'screlu' else activated)
+    if self.activation == 'screlu':
+      activated = activated.square()
+    elif self.activation == 'dual':
+      activated = torch.cat((activated.square(), activated), dim=1)
+    scores = self.output(activated)
     if self.num_ls_buckets == 1:
       return scores
     # The loader already supplies (on-board pieces - 1) * 8 / PIECE_COUNT.

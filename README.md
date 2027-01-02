@@ -316,7 +316,8 @@ branch. The standard FSF on-board piece-count selector picks the head. Use
 Board features include both colours of every piece type. Hands use one active
 feature per copy in hand.
 
-The default activation is SCReLU. Pass `--activation crelu` to test CReLU.
+The default activation is SCReLU. Pass `--activation crelu` to test CReLU or
+`--activation dual` to feed both activations to each output head.
 The checkpoint records the activation and head count, and the exporter
 preserves both. Existing Quick Starter checkpoints without a head count are
 treated as single-head models. Export
